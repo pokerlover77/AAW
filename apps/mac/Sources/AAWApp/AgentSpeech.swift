@@ -155,7 +155,7 @@ final class SpeechTranscriber: Transcriber {
                                     self.finish("The microphone was not allowed for AAW")
                                     return
                                 }
-                                self.listen(recognizer, heard: heard, level: level)
+                                self.listen(heard: heard, level: level)
                             }
                         }
                     }
@@ -164,10 +164,9 @@ final class SpeechTranscriber: Transcriber {
         }
     }
 
-    private func listen(_ recognizer: SFSpeechRecognizer,
-                        heard: @escaping @MainActor (String, Bool) -> Void,
+    private func listen(heard: @escaping @MainActor (String, Bool) -> Void,
                         level: @escaping @MainActor (Float) -> Void) {
-        guard ended != nil else { return }
+        guard ended != nil, let recognizer else { return }
         let engine = AVAudioEngine()
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
