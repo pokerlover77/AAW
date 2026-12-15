@@ -39,7 +39,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         for pane in Pane.allCases {
             let view: AnyView = switch pane {
             case .audio: AnyView(AudioSettingsTab(preferences: .shared, frontSong: frontSong))
-            case .agent: AnyView(AgentSettingsTab(text: .shared))
+            case .agent: AnyView(AgentSettingsTab(text: .shared, choice: .shared))
             case .elevenLabs: AnyView(ElevenLabsSettingsTab(account: .shared))
             }
             let content = NSHostingController(rootView: view.frame(width: Self.size.width, height: Self.size.height))
@@ -186,13 +186,28 @@ struct AudioSettingsTab: View {
 /// Keychain and which is never shown again; the plan it is on; and the
 /// agent's daily budget. What is shown is `daw keys status`, asked each time
 /// the pane appears.
-/// The Agent tab: the size of the agent panel's text, which ⌘+ and ⌘−
-/// step while the panel has the keys.
+/// The Agent tab: which agent answers in the panel, and the size of the
+/// panel's text, which ⌘+ and ⌘− step while the panel has the keys.
 struct AgentSettingsTab: View {
     @Bindable var text: AgentText
+    @Bindable var choice: AgentChoice
+
+    /// What each agent is called in the menu.
+    static func name(_ kind: AgentKind) -> String { kind.name }
 
     var body: some View {
         Form {
+            Section {
+                Picker("Agent:", selection: $choice.kind) {
+                    ForEach(AgentKind.allCases, id: \.self) { kind in
+                        Text(Self.name(kind)).tag(kind)
+                    }
+                }
+                Text("The agent in the panel is the one you have installed and signed in to on this Mac: Claude Code, run with `claude`, or Codex, run with `codex`. A window takes the choice when it opens, so choose it before a song's panel starts a conversation. Under Codex there are no Allow and Refuse cards: its sandbox lets the agent write in the project and the workspace and refuses the rest by itself.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Section {
                 Picker("Text Size:", selection: $text.size) {
                     ForEach(AgentText.sizes, id: \.self) { size in

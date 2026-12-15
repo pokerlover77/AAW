@@ -172,6 +172,9 @@ final class AgentPanelTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
         log = scratch.appendingPathComponent("fake.log")
         setenv(ClaudeCode.override, program.path, 1)
+        // The panel drives Codex by default in this fork; these drive the
+        // Claude Code backend over its own stand-in.
+        setenv(AgentKind.override, AgentKind.claudeCode.rawValue, 1)
         setenv("AAW_FAKE_LOG", log.path, 1)
         // Claude Code's record of sessions, read for a resumed thread, in
         // the scratch folder rather than the person's own.
@@ -180,6 +183,7 @@ final class AgentPanelTests: XCTestCase {
 
     override func tearDown() async throws {
         unsetenv(ClaudeCode.override)
+        unsetenv(AgentKind.override)
         unsetenv("AAW_FAKE_LOG")
         unsetenv("CLAUDE_CONFIG_DIR")
         try FileManager.default.removeItem(at: scratch)

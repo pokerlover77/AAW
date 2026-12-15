@@ -9,16 +9,22 @@ import Foundation
 /// earlier Untitled projects had.
 struct ThreadList: Equatable {
     struct Entry: Codable, Equatable, Identifiable {
-        /// Claude Code's session ID, which `--resume` takes.
+        /// The conversation's ID, which is Claude Code's session ID, since
+        /// the panel gives it to Claude Code with `--session-id`.
         var id: String
         /// The first line the person typed, until renamed.
         var title: String
         /// Unix time in seconds.
         var started: Double
         var last: Double
+        /// The agent's own name for the conversation where it is not the
+        /// ID: Codex names its own thread, which `codex exec resume` takes.
+        /// Nil for a conversation whose agent kept none.
+        var agent: String?
 
-        init(id: String, title: String, started: Double, last: Double? = nil) {
+        init(id: String, title: String, started: Double, last: Double? = nil, agent: String? = nil) {
             (self.id, self.title, self.started, self.last) = (id, title, started, last ?? started)
+            self.agent = agent
         }
 
         init(from decoder: Decoder) throws {
@@ -27,6 +33,7 @@ struct ThreadList: Equatable {
             title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
             started = try c.decodeIfPresent(Double.self, forKey: .started) ?? 0
             last = try c.decodeIfPresent(Double.self, forKey: .last) ?? started
+            agent = try c.decodeIfPresent(String.self, forKey: .agent)
         }
     }
 
@@ -81,6 +88,13 @@ struct ThreadList: Equatable {
             removed.removeAll { $0 == id }
         }
         sort()
+    }
+
+    /// Keeps the agent's own thread for a conversation, which the next turn
+    /// resumes by; a conversation the list does not have is added with it.
+    mutating func note(_ id: String, agent: String, at time: Date = Date()) {
+        note(id, title: "", at: time)
+        if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].agent = agent }
     }
 
     mutating func rename(_ id: String, _ title: String) {

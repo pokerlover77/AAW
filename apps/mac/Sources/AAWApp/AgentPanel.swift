@@ -73,7 +73,7 @@ final class AgentPanel {
         }
     }
 
-    /// Whether the person's Claude Code can be used.
+    /// Whether the person's agent can be used.
     enum Status: Equatable {
         /// Not looked for yet.
         case unknown
@@ -233,15 +233,16 @@ final class AgentPanel {
     /// The song whose window this is; set once, after the model is made.
     @ObservationIgnored weak var song: SongModel?
 
-    @ObservationIgnored private var process: AgentProcess?
-    /// The thread and the folder the process was started for.
-    @ObservationIgnored private var processThread: String?
-    @ObservationIgnored private var processFolder: URL?
-    @ObservationIgnored private var located: ClaudeCode.Located?
-    @ObservationIgnored private var locating: Task<ClaudeCode.Located?, Never>?
-    /// The messages the text of which streamed, so that the whole message
-    /// that follows is not shown twice.
-    @ObservationIgnored private var streamed: Set<String> = []
+    /// The agent the panel drives, and the conversation it is on; it is
+    /// made for a conversation and ends with it.
+    @ObservationIgnored private var backend: (any AgentBackend)?
+    @ObservationIgnored private var located: AgentProgram?
+    @ObservationIgnored private var locating: Task<AgentProgram?, Never>?
+    /// The agent the program was looked for, so that a choice made in
+    /// Settings is looked for again rather than taken for the one found.
+    @ObservationIgnored private var locatedKind: AgentKind?
+    /// The agent this conversation is with, kept while it lasts.
+    @ObservationIgnored private var conversationKind: AgentKind?
     /// The entry the current text block streams into.
     @ObservationIgnored private var streaming: Int?
     /// The input of each request waiting for the person, by its request ID.
@@ -261,6 +262,11 @@ final class AgentPanel {
     @ObservationIgnored private var ids = 0
     /// The environment of the app, which the agent inherits.
     @ObservationIgnored private let environment: [String: String]
+    /// Which agent answers: the one this conversation is with, else the
+    /// person's choice in Settings, or the one `AAW_AGENT_KIND` names for a
+    /// scripted run or a test. A choice made in Settings takes the next
+    /// conversation, never one under way.
+    var kind: AgentKind { conversationKind ?? AgentKind.chosen(environment: environment) }
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.environment = environment
@@ -276,8 +282,9 @@ final class AgentPanel {
 
     // MARK: Threads
 
-    /// Reads the project's threads, and Claude Code's own list for the
-    /// folder, and shows the most recent one, if any, where it stopped.
+    /// Reads the project's threads, and the agent's own list for the
+    /// folder where it keeps one, and shows the most recent one, if any,
+    /// where it stopped.
     func start() {
         guard let folder else { return }
         folders = [folder]
@@ -285,27 +292,38 @@ final class AgentPanel {
         if let first = threads.first { open(first.id) }
         if let last = Self.lastCommands[folder.path] { setCommands(last) }
         checkSpeech()
-        locating = Task.detached { [environment] in ClaudeCode.locate(environment: environment) }
         Task { [weak self] in
-            guard let self, let task = locating else { return }
-            let found = await task.value
-            located = found
+            guard let self else { return }
+            let found = await locate()
             if status == .unknown { status = found == nil ? .missing : .ready }
             warm()
         }
     }
 
-    /// Starts the conversation's process before its first message, while
-    /// the panel shows, so that the handshake's list of skills is there
-    /// when `/` is typed; it waits on its input and costs no turn.
+    /// The agent's program, found as the person's shell finds it, asked
+    /// once for each agent the panel is pointed at.
+    private func locate() async -> AgentProgram? {
+        if locatedKind != kind {
+            locatedKind = kind
+            located = nil
+            locating = Task.detached { [environment, kind] in AgentBackends.locate(kind, environment: environment) }
+        }
+        if located == nil { located = await locating?.value }
+        return located
+    }
+
+    /// Opens the conversation before its first message, while the panel
+    /// shows, so that an agent with a handshake has listed its skills by
+    /// the time `/` is typed; its process waits on its input and costs no
+    /// turn. An agent that runs a process a turn starts none here.
     func warm() {
-        guard song?.showsAgent == true, !working, process == nil, folder != nil else { return }
+        guard song?.showsAgent == true, !working, backend == nil, folder != nil else { return }
         Task { [weak self] in
             guard let self else { return }
-            if located == nil { located = await locating?.value }
-            guard let located, !working, process == nil, let folder else { return }
+            let found = await locate()
+            guard let located = found, !working, backend == nil, let folder else { return }
             let id = currentID ?? UUID().uuidString.lowercased()
-            _ = start(located, thread: id, folder: folder, resume: currentID != nil && hasRun(id))
+            _ = open(located, thread: id, folder: folder, resume: currentID != nil ? resumeID(id) : nil)
         }
     }
 
@@ -315,7 +333,7 @@ final class AgentPanel {
         // An Untitled project's folder is the app's, and the next Untitled
         // takes its name again once it is saved elsewhere or deleted, so
         // Claude Code's record for it is earlier projects' conversations.
-        if song?.untitled != true {
+        if song?.untitled != true, kind.hasTranscripts {
             list.merge(ClaudeTranscripts.sessions(in: ClaudeTranscripts.folder(for: folder)))
         }
         threads = list.entries
@@ -347,8 +365,8 @@ final class AgentPanel {
         warm()
     }
 
-    /// Shows a thread where it stopped, drawn from Claude Code's record of
-    /// it; the next message resumes it.
+    /// Shows a thread where it stopped, drawn from the agent's record of
+    /// it where it keeps one; the next message resumes it.
     func open(_ id: String) {
         guard !working else {
             song?.refuse("The agent is still working; wait for it, or press Stop, before changing conversations")
@@ -363,13 +381,17 @@ final class AgentPanel {
         // main thread, and put before whatever the panel shows by then.
         histories += 1
         let (asked, folders) = (histories, folders)
-        let read = Task.detached { () -> [ClaudeTranscripts.Line]? in
-            ClaudeTranscripts.file(of: id, near: folders).map(ClaudeTranscripts.read)
-        }
-        Task { [weak self] in
-            let lines = await read.value
-            guard let self, histories == asked, currentID == id else { return }
-            showHistory(lines)
+        if kind.hasTranscripts {
+            let read = Task.detached { () -> [ClaudeTranscripts.Line]? in
+                ClaudeTranscripts.file(of: id, near: folders).map(ClaudeTranscripts.read)
+            }
+            Task { [weak self] in
+                let lines = await read.value
+                guard let self, histories == asked, currentID == id else { return }
+                showHistory(lines)
+            }
+        } else {
+            showHistory(nil)
         }
         warm()
     }
@@ -377,11 +399,14 @@ final class AgentPanel {
     /// Counts the histories asked for, so that only the last one asked is shown.
     @ObservationIgnored private var histories = 0
 
-    /// A thread's earlier messages, from Claude Code's record of it, before
-    /// what the panel already shows; nil when the record was not found.
+    /// A thread's earlier messages, from the agent's record of it, before
+    /// what the panel already shows; nil when the record was not found, or
+    /// when the agent keeps none the panel reads.
     private func showHistory(_ lines: [ClaudeTranscripts.Line]?) {
         guard let lines else {
-            note("Earlier messages are in Claude Code's own record, which was not found here; the conversation goes on from where it stopped.")
+            note(kind.hasTranscripts
+                ? "Earlier messages are in \(kind.name)'s own record, which was not found here; the conversation goes on from where it stopped."
+                : "Earlier messages are in \(kind.name)'s own record, which the panel does not read; the conversation goes on from where it stopped.")
             return
         }
         var earlier: [Entry] = []
@@ -408,8 +433,8 @@ final class AgentPanel {
         saveThreads { $0.rename(id, title) }
     }
 
-    /// Takes a thread out of the project's list; Claude Code's own record
-    /// of it stays. The panel shows a new conversation if it was the one
+    /// Takes a thread out of the project's list; the agent's own record of
+    /// it stays. The panel shows a new conversation if it was the one
     /// shown.
     func delete(_ id: String) {
         if id == currentID {
@@ -482,32 +507,31 @@ final class AgentPanel {
         working = true
         stopping = false
         // A new conversation takes the ID its warmed process was started under.
-        let id = currentID ?? processThread ?? UUID().uuidString.lowercased()
+        let id = currentID ?? backend?.thread ?? UUID().uuidString.lowercased()
         let isNew = currentID == nil
         currentID = id
         let context = song.agentContext(since: lastTurnRevision)
             + "\n\n" + AgentAudioGeneration.context(cue: song.transport.cue, trackID: song.selectedAudioTrack?.id)
-        let message = AgentAttachments.content(text: AppContext.wrap(context: context, text: text, attachments: attached), attachments: attached)
+        let message = AgentMessage(text: AppContext.wrap(context: context, text: text, attachments: attached), attachments: attached)
         Task { [weak self] in
             guard let self else { return }
-            if located == nil { located = await locating?.value }
-            guard let located else {
+            guard let located = await locate() else {
                 status = .missing
                 working = false
-                note("Claude Code was not found. Install it, sign in by running `claude` in a terminal, then try again.")
+                note("\(kind.name) was not found. Install it, \(kind.signIn), then try again.")
                 return
             }
             if isNew {
                 saveThreads { $0.note(id, title: ThreadList.title(from: AgentCommands.typed(text))) }
             }
-            if process == nil || processThread != id || processFolder != folder {
+            if backend == nil || backend?.thread != id || backend?.folder != folder {
                 endProcess()
-                guard start(located, thread: id, folder: folder, resume: !isNew && hasRun(id)) else {
+                guard open(located, thread: id, folder: folder, resume: isNew ? nil : resumeID(id)) else {
                     working = false
                     return
                 }
             }
-            process?.send(["type": "user", "message": ["role": "user", "content": message]])
+            backend?.send(message)
         }
     }
 
@@ -515,39 +539,38 @@ final class AgentPanel {
     /// rather than starting it under its ID.
     private func hasRun(_ id: String) -> Bool {
         if let entry = threads.first(where: { $0.id == id }), entry.last > entry.started { return true }
+        guard kind.hasTranscripts else { return false }
         return ClaudeTranscripts.file(of: id, near: folders) != nil
     }
 
-    /// Starts Claude Code for a thread in the project's folder.
-    private func start(_ located: ClaudeCode.Located, thread: String, folder: URL, resume: Bool) -> Bool {
+    /// The agent's own thread for a conversation, which the next turn
+    /// continues; nil begins one.
+    private func resumeID(_ id: String) -> String? {
+        kind.resume(threads.first { $0.id == id }, started: hasRun(id))
+    }
+
+    /// Starts the agent for a thread in the project's folder.
+    private func open(_ located: AgentProgram, thread: String, folder: URL, resume: String?) -> Bool {
         let workspace = ClaudeCode.workspace(project: folder)
         let under = workspace.map { ClaudeCode.isUnder(folder, workspace: $0) } ?? false
         let daw = Exporter.daw
-        let prompt = ClaudeCode.prompt(project: folder, dawOnPath: daw != nil, workspace: workspace,
-                                       workspaceText: under ? nil : workspace.map(ClaudeCode.workspaceText))
-        let arguments = ClaudeCode.arguments(resume: resume ? thread : nil, sessionID: thread, workspace: workspace, prompt: prompt)
+        let prompt = AgentPrompt.text(project: folder, dawOnPath: daw != nil, workspace: workspace,
+                                      workspaceText: under ? nil : workspace.map(ClaudeCode.workspaceText), kind: kind)
         var environment = self.environment
         var path = located.path
         if let daw { path = daw.deletingLastPathComponent().path + ":" + path }
         environment["PATH"] = path
+        let setup = AgentStart(thread: thread, resume: resume, folder: folder, workspace: workspace,
+                               prompt: prompt, program: located, environment: environment)
+        handshook = false
+        conversationKind = kind
         do {
-            process = try AgentProcess(
-                executable: located.executable, arguments: arguments, folder: folder, environment: environment,
-                onEvent: { [weak self] event in self?.took(event) },
-                onExit: { [weak self] status, said in self?.exited(status: status, said: said) }
-            )
+            backend = try AgentBackends.start(kind, setup) { [weak self] event in self?.took(event) }
         } catch {
             status = .failed(error.localizedDescription)
-            note("Claude Code could not be started: \(error.localizedDescription)")
+            note("\(kind.name) could not be started: \(error.localizedDescription)")
             return false
         }
-        processThread = thread
-        processFolder = folder
-        streamed = []
-        handshook = false
-        // The handshake the stream-json input expects before its first
-        // message, whose answer lists the commands.
-        process?.send(["type": "control_request", "request_id": "init", "request": ["subtype": "initialize"]])
         return true
     }
 
@@ -642,8 +665,9 @@ final class AgentPanel {
 
     /// Whether an empty list of skills keeps the keys: only while it
     /// waits for the handshake. Once nothing matches, or a skill is
-    /// already chosen, Return sends and the arrows move the caret.
-    private var keepsKeys: Bool { chip == nil && sections.isEmpty }
+    /// already chosen, Return sends and the arrows move the caret; an
+    /// agent that lists no skills at all has answered, so it does not wait.
+    private var keepsKeys: Bool { chip == nil && sections.isEmpty && !handshook }
 
     /// Puts the command in the field as a chip in place of `/` and what
     /// was typed after it, a space after it, and asks the field to put the
@@ -1014,18 +1038,19 @@ final class AgentPanel {
     }
 
     private func endProcess() {
-        process?.end()
-        process = nil
-        processThread = nil
-        processFolder = nil
+        backend?.end()
+        backend = nil
+        // The conversation is over, so the next one takes the agent chosen
+        // in Settings as it is then.
+        conversationKind = nil
         for (request, _) in pending { decided(request, allowed: false) }
     }
 
     /// Interrupts the turn.
     func stop() {
-        guard working, let process else { return }
+        guard working, let backend else { return }
         stopping = true
-        process.send(["type": "control_request", "request_id": "stop-\(next())", "request": ["subtype": "interrupt"]])
+        backend.stop()
     }
 
     /// The tools that ask the person something, drawn as their own cards
@@ -1076,147 +1101,137 @@ final class AgentPanel {
 
     private func respond(_ request: String, _ response: [String: Any]) {
         pending.removeValue(forKey: request)
-        process?.send(["type": "control_response", "response": ["subtype": "success", "request_id": request, "response": response]])
+        backend?.answer(request, response)
     }
 
-    // MARK: What the process says
+    // MARK: What the agent says
 
-    private func took(_ event: [String: Any]) {
-        switch event["type"] as? String {
-        case "stream_event":
-            guard let inner = event["event"] as? [String: Any] else { return }
-            let message = event["api_message_id"] as? String
-            switch inner["type"] as? String {
-            case "content_block_start":
-                if (inner["content_block"] as? [String: Any])?["type"] as? String == "text" {
-                    let id = next()
-                    entries.append(.agent(id: id, text: ""))
-                    streaming = entries.count - 1
-                    streamingID = id
-                    if let message { streamed.insert(message) }
-                }
-            case "content_block_delta":
-                if let delta = inner["delta"] as? [String: Any], delta["type"] as? String == "text_delta",
-                   let text = delta["text"] as? String, let i = streaming, case .agent(let id, let had) = entries[i] {
-                    entries[i] = .agent(id: id, text: had + text)
-                }
-            case "content_block_stop":
+    /// One event from whichever agent is at work. The panel reads these
+    /// and no agent's own JSON: each backend turns its own into them.
+    private func took(_ event: AgentEvent) {
+        switch event {
+        case .started(let threadID):
+            // The agent's own thread for this conversation, which a later
+            // turn resumes; kept beside it in the project's list.
+            if let id = currentID, threads.first(where: { $0.id == id })?.agent != threadID {
+                saveThreads { $0.note(id, agent: threadID) }
+            }
+        case .ready(let commands):
+            handshook = true
+            if let commands { setCommands(commands) }
+        case .said(let text, let final):
+            said(text, final: final)
+        case .activity(let use, let name, let summary, let step):
+            entries.append(.tool(id: next(), use: use, name: name, summary: summary, result: nil, failed: false, step: step))
+        case .finished(let use, let output, let ok):
+            if let i = entries.lastIndex(where: { if case .tool(_, use, _, _, _, _, _) = $0 { true } else { false } }),
+               case .tool(let id, _, let name, let summary, _, _, let step) = entries[i] {
+                entries[i] = .tool(id: id, use: use, name: name, summary: summary, result: output, failed: !ok, step: step)
+            }
+        case .asks(let request, let tool, let input):
+            asked(request, tool: tool, input: input)
+        case .note(let text):
+            note(text)
+        case .ended(let error):
+            ended(error)
+        case .failed(let reason):
+            status = .failed(reason)
+            note("\(kind.name) could not be started: \(reason)")
+            endTurn()
+        case .exited(let status, let said):
+            exited(status: status, said: said)
+        }
+    }
+
+    /// The agent's words: a piece as they stream, which grows the message
+    /// shown, or a whole message, which closes the one streaming or stands
+    /// on its own.
+    private func said(_ text: String, final: Bool) {
+        if final {
+            if let i = streaming, case .agent(let id, _) = entries[i] {
+                entries[i] = .agent(id: id, text: text)
                 streaming = nil
                 streamingID = nil
-            default:
-                break
+            } else if !text.isEmpty {
+                entries.append(.agent(id: next(), text: text))
             }
-        case "assistant":
-            guard let message = event["message"] as? [String: Any], let blocks = message["content"] as? [[String: Any]] else { return }
-            let id = message["id"] as? String
-            for block in blocks {
-                switch block["type"] as? String {
-                case "text":
-                    // Streamed already, unless the stream gave nothing.
-                    if let id, streamed.contains(id) { continue }
-                    if let text = block["text"] as? String, !text.isEmpty { entries.append(.agent(id: next(), text: text)) }
-                case "tool_use":
-                    // Questions and plans are drawn from their request.
-                    guard let name = block["name"] as? String, !Self.asksThePerson.contains(name) else { continue }
-                    let input = block["input"] as? [String: Any] ?? [:]
-                    let use = block["id"] as? String ?? ""
-                    entries.append(.tool(id: next(), use: use, name: name, summary: ClaudeTranscripts.shortened(ClaudeTranscripts.toolSummary(name: name, input: input), folder: folder), result: nil, failed: false, step: AgentActivity.step(name: name, input: input)))
-                default:
-                    break
-                }
-            }
-        case "user":
-            guard let message = event["message"] as? [String: Any], let blocks = message["content"] as? [[String: Any]] else { return }
-            for block in blocks where block["type"] as? String == "tool_result" {
-                guard let use = block["tool_use_id"] as? String else { continue }
-                let text: String
-                if let string = block["content"] as? String {
-                    text = string
-                } else if let parts = block["content"] as? [[String: Any]] {
-                    text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
-                } else {
-                    text = ""
-                }
-                let failed = block["is_error"] as? Bool ?? false
-                if let i = entries.lastIndex(where: { if case .tool(_, use, _, _, _, _, _) = $0 { true } else { false } }),
-                   case .tool(let id, _, let name, let summary, _, _, let step) = entries[i] {
-                    entries[i] = .tool(id: id, use: use, name: name, summary: summary, result: text, failed: failed, step: step)
-                }
-            }
-        case "control_response":
-            // The handshake's answer: the commands the engine runs by name.
-            guard let response = event["response"] as? [String: Any], response["request_id"] as? String == "init" else { return }
-            handshook = true
-            if let inner = response["response"] as? [String: Any], let list = inner["commands"] as? [[String: Any]] {
-                setCommands(list.compactMap(AgentCommand.init))
-            }
-        case "control_request":
-            guard let request = event["request"] as? [String: Any], let id = event["request_id"] as? String else { return }
-            if request["subtype"] as? String == "can_use_tool", let tool = request["tool_name"] as? String, let folder {
-                let input = request["input"] as? [String: Any] ?? [:]
-                pending[id] = input
-                let questions = tool == "AskUserQuestion" ? AgentQuestion.list(from: input) : []
-                if !questions.isEmpty {
-                    entries.append(.question(id: next(), request: id, questions: questions, outcome: .waiting))
-                    NSSound.beep()
-                } else if tool == "ExitPlanMode" {
-                    entries.append(.plan(id: next(), request: id, plan: input["plan"] as? String ?? "", approved: nil))
-                    NSSound.beep()
-                } else {
-                    switch Approval.decide(tool: tool, input: input, project: folder, attached: attachedPaths) {
-                    case .allow:
-                        decided(id, allowed: true)
-                    case .ask(let summary):
-                        entries.append(.approval(id: next(), request: id, summary: summary, allowed: nil))
-                        NSSound.beep()
-                    }
-                }
-            } else {
-                // Said in the conversation, never dropped silently.
-                let what = (request["subtype"] as? String) ?? "something"
-                process?.send(["type": "control_response", "response": ["subtype": "error", "request_id": id, "error": "The AAW panel does not answer this request."]])
-                note("The agent asked the panel for \(what), which the panel does not answer; it was told so.")
-            }
-        case "result":
-            working = false
-            streaming = nil
-            streamingID = nil
-            // A request still waiting at the turn's end, after a stop, is refused.
-            for (request, _) in pending { decided(request, allowed: false) }
-            if let song { lastTurnRevision = song.arrangement.revision }
-            if let id = currentID { saveThreads { $0.note(id, title: "") } }
-            if event["is_error"] as? Bool == true {
-                let said = (event["result"] as? String) ?? (event["subtype"] as? String) ?? "error"
-                if stopping {
-                    note("Stopped.")
-                } else if Self.isSignedOut(said) {
-                    status = .signedOut(said)
-                    note("Claude Code is signed out: run `claude` in a terminal and sign in, then try again.")
-                } else {
-                    note("The agent stopped: \(said)")
-                }
-            }
-            stopping = false
-        default:
-            break
+            return
         }
+        if let i = streaming, case .agent(let id, let had) = entries[i] {
+            entries[i] = .agent(id: id, text: had + text)
+        } else {
+            let id = next()
+            entries.append(.agent(id: id, text: text))
+            streaming = entries.count - 1
+            streamingID = id
+        }
+    }
+
+    /// Something the agent asks the person: its questions with choices and
+    /// a plan it proposes are cards of their own, and anything else is
+    /// decided from the project's path, a card when it reaches outside.
+    private func asked(_ request: String, tool: String, input: [String: Any]) {
+        guard let folder else { return }
+        pending[request] = input
+        let questions = tool == "AskUserQuestion" ? AgentQuestion.list(from: input) : []
+        if !questions.isEmpty {
+            entries.append(.question(id: next(), request: request, questions: questions, outcome: .waiting))
+            NSSound.beep()
+        } else if tool == "ExitPlanMode" {
+            entries.append(.plan(id: next(), request: request, plan: input["plan"] as? String ?? "", approved: nil))
+            NSSound.beep()
+        } else {
+            switch Approval.decide(tool: tool, input: input, project: folder, attached: attachedPaths) {
+            case .allow:
+                decided(request, allowed: true)
+            case .ask(let summary):
+                entries.append(.approval(id: next(), request: request, summary: summary, allowed: nil))
+                NSSound.beep()
+            }
+        }
+    }
+
+    /// The turn ended, with what went wrong when something did: a stop, no
+    /// login, or the agent's own words.
+    private func ended(_ error: String?) {
+        endTurn()
+        if let error {
+            if stopping {
+                note("Stopped.")
+            } else if Self.isSignedOut(error) {
+                status = .signedOut(error)
+                note("\(kind.name) is signed out: \(kind.signInAgain), then try again.")
+            } else {
+                note("The agent stopped: \(error)")
+            }
+        }
+        stopping = false
+    }
+
+    /// The panel is idle again: a request still waiting, after a stop, is
+    /// refused, and the person's changes from here go with the next message.
+    private func endTurn() {
+        working = false
+        streaming = nil
+        streamingID = nil
+        for (request, _) in pending { decided(request, allowed: false) }
+        if let song { lastTurnRevision = song.arrangement.revision }
+        if let id = currentID { saveThreads { $0.note(id, title: "") } }
     }
 
     /// The process ended: by itself after its input closed, or with a
     /// reason, such as being signed out.
     private func exited(status: Int32, said: String) {
-        guard process != nil else { return }
-        process = nil
-        processThread = nil
-        processFolder = nil
+        guard backend != nil else { return }
+        backend = nil
         let reason = said.trimmingCharacters(in: .whitespacesAndNewlines)
         if status != 0 {
             if Self.isSignedOut(reason) {
                 self.status = .signedOut(reason)
-                note("Claude Code is signed out: run `claude` in a terminal and sign in, then try again.")
+                note("\(kind.name) is signed out: \(kind.signInAgain), then try again.")
             } else if working || !reason.isEmpty {
                 self.status = .failed(reason)
-                note("Claude Code ended (status \(status))\(reason.isEmpty ? "." : ": \(reason.suffix(400))")")
+                note("\(kind.name) ended (status \(status))\(reason.isEmpty ? "." : ": \(reason.suffix(400))")")
             }
         }
         if working {
@@ -1228,11 +1243,12 @@ final class AgentPanel {
         for (request, _) in pending { decided(request, allowed: false) }
     }
 
-    /// Whether what Claude Code said means it has no login.
+    /// Whether what the agent said means it has no login.
     static func isSignedOut(_ text: String) -> Bool {
         let lower = text.lowercased()
         return lower.contains("not logged in") || lower.contains("/login") || lower.contains("invalid api key")
             || lower.contains("please log in") || lower.contains("authentication_error")
+            || lower.contains("codex login")
     }
 
     private func note(_ text: String) {

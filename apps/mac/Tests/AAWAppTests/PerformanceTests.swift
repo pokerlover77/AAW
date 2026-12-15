@@ -27,12 +27,16 @@ final class PerformanceTests: XCTestCase {
         _ = Self.folders
         scratch = SongModel.normal(FileManager.default.temporaryDirectory.appendingPathComponent("aaw perf \(UUID().uuidString)"))
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        // No test runs the person's Claude Code, or reads their record of it.
+        // No test runs the person's Claude Code, or reads their record of
+        // it; the long conversation opened here is Claude Code's own
+        // record, so the panel is the Claude Code backend.
+        setenv(AgentKind.override, AgentKind.claudeCode.rawValue, 1)
         setenv(ClaudeCode.override, "/usr/bin/true", 1)
         setenv("CLAUDE_CONFIG_DIR", scratch.appendingPathComponent("claude").path, 1)
     }
 
     override func tearDown() async throws {
+        unsetenv(AgentKind.override)
         unsetenv(ClaudeCode.override)
         unsetenv("CLAUDE_CONFIG_DIR")
         try FileManager.default.removeItem(at: scratch)

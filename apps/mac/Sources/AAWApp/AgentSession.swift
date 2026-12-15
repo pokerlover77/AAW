@@ -5,10 +5,7 @@ import AppKit
 enum ClaudeCode {
     /// The program, and the PATH the person's shell has, which the agent's
     /// own commands need to find `uv`, `node` and the rest.
-    struct Located: Equatable {
-        var executable: URL
-        var path: String
-    }
+    typealias Located = AgentProgram
 
     /// `AAW_AGENT` names a program to run in Claude Code's place, for a
     /// scripted run or a test.
@@ -18,104 +15,22 @@ enum ClaudeCode {
     /// it finds none. An app opened from the Finder has a bare PATH, so the
     /// shell is asked for its own.
     static func locate(environment: [String: String] = ProcessInfo.processInfo.environment) -> Located? {
-        if let named = environment[override], !named.isEmpty {
-            return Located(executable: URL(fileURLWithPath: named), path: environment["PATH"] ?? "/usr/bin:/bin")
-        }
-        let shell = environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
-        // An interactive login shell: a version manager such as nvm, which
-        // installs Claude Code, is usually set up in the interactive file.
-        if let found = ask(shell, "-lic") { return found }
-        // Without its word, which a slow interactive file can take past the
-        // limit: every copy the other routes find, and the newest of them.
-        // A login shell without that file, or a usual place, can hold a copy
-        // left from an earlier install, too old for the arguments a
-        // conversation is started with, as /usr/local/bin did on this Mac.
-        var found = [ask(shell, "-lc")].compactMap { $0 }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var usual = ["\(home)/.claude/local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
-        let nvm = "\(home)/.nvm/versions/node"
-        for version in (try? FileManager.default.contentsOfDirectory(atPath: nvm))?.sorted().reversed() ?? [] {
-            usual.append("\(nvm)/\(version)/bin/claude")
-        }
-        for candidate in usual where FileManager.default.isExecutableFile(atPath: candidate) {
-            let path = (environment["PATH"] ?? "") + ":" + (candidate as NSString).deletingLastPathComponent
-            found.append(Located(executable: URL(fileURLWithPath: candidate), path: path))
-        }
-        return newest(found) { located in
-            run(located.executable.path, ["--version"], path: located.path).flatMap(version)
-        }
-    }
-
-    /// Where a login shell started with `flags` finds `claude`, and its PATH.
-    private static func ask(_ shell: String, _ flags: String) -> Located? {
-        guard let answer = run(shell, [flags, "printf '%s\\n' \"$(command -v claude)\" \"$PATH\""]) else { return nil }
-        let lines = answer.split(separator: "\n").map(String.init)
-        guard lines.count >= 2, let program = lines.first(where: { $0.hasPrefix("/") && $0.hasSuffix("claude") }),
-              let path = lines.last(where: { $0.contains(":") }) else { return nil }
-        return Located(executable: URL(fileURLWithPath: program), path: path)
+        AgentPrograms.locate(name: "claude", override: override, usual: { home in
+            ["\(home)/.claude/local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+                + AgentPrograms.nvm("claude", home: home)
+        }, environment: environment)
     }
 
     /// The copy whose version is highest, the first of equals; one that
-    /// gives no version counts below any that does. A copy found twice, as
-    /// through a link, is asked once.
+    /// gives no version counts below any that does.
     static func newest(_ found: [Located], version: (Located) -> [Int]?) -> Located? {
-        var seen = Set<String>()
-        var best: (located: Located, version: [Int])?
-        for located in found where seen.insert(located.executable.resolvingSymlinksInPath().path).inserted {
-            let number = version(located) ?? []
-            if best.map({ $0.version.lexicographicallyPrecedes(number) }) ?? true { best = (located, number) }
-        }
-        return best?.located
+        AgentPrograms.newest(found, version: version)
     }
 
     /// The version in what `claude --version` printed, "2.1.312 (Claude
     /// Code)" as [2, 1, 312], or nil.
     static func version(_ text: String) -> [Int]? {
-        guard let word = text.split(whereSeparator: \.isWhitespace).first else { return nil }
-        let parts = word.split(separator: ".").map { Int($0) }
-        guard !parts.isEmpty, !parts.contains(nil) else { return nil }
-        return parts.compactMap { $0 }
-    }
-
-    /// What a program printed, or nil when it could not run, failed, or
-    /// took longer than `limit` seconds. It is given no input: an
-    /// interactive shell with the app's input would wait on it. `path`, when
-    /// given, is its PATH, where a copy of Claude Code run by node finds it.
-    private static func run(_ program: String, _ arguments: [String], path: String? = nil, limit: Double = 15) -> String? {
-        let process = Process()
-        let out = Pipe()
-        process.executableURL = URL(fileURLWithPath: program)
-        process.arguments = arguments
-        if let path {
-            var environment = ProcessInfo.processInfo.environment
-            environment["PATH"] = path
-            process.environment = environment
-        }
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        let done = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in done.signal() }
-        // Read as it comes: a shell that prints more than a pipe holds
-        // would otherwise wait for a reader.
-        var data = Data()
-        let reading = DispatchQueue(label: "aaw.agent.locate")
-        let read = DispatchGroup()
-        read.enter()
-        reading.async {
-            data = out.fileHandleForReading.readDataToEndOfFile()
-            read.leave()
-        }
-        if done.wait(timeout: .now() + limit) == .timedOut {
-            // Killed, not terminated: an interactive shell ignores SIGTERM
-            // and would stay behind, as a few did on this Mac.
-            kill(process.processIdentifier, SIGKILL)
-            return nil
-        }
-        read.wait()
-        guard process.terminationStatus == 0 else { return nil }
-        return String(decoding: data, as: UTF8.self)
+        AgentPrograms.version(text)
     }
 
     /// The arguments of a conversation's process: one message in and each
@@ -135,22 +50,11 @@ enum ClaudeCode {
         return arguments
     }
 
-    /// What the panel tells the agent beyond what a terminal session has:
-    /// where it is, that `daw` is the app's own, what is approved by itself,
-    /// what each message carries, and that the person reads a panel, not a
-    /// terminal. A project outside the workspace is given the workspace's
-    /// instructions here, which a session started in it has by location.
+    /// What the panel tells the agent, in the words Claude Code is given
+    /// them; `AgentPrompt` writes them for either agent.
     static func prompt(project: URL, dawOnPath: Bool, workspace: URL?, workspaceText: String?) -> String {
-        var text = """
-        You are the agent in the AAW app's panel, working on the project at \(project.path), which is open in the window beside the panel. Its folder is your working directory, so PROJECT is `.` in every `daw` command. \(dawOnPath ? "`daw` is on your PATH and is the app's own copy; `uv run daw` is the same engine in this checkout." : "Use `uv run daw`, which runs from a project's folder.") You run in Claude Code's auto mode, so most actions run without asking, and your `daw` commands on this project always do; what auto mode would still ask about is shown to the person to allow or refuse, so prefer `daw` and ask in words before reaching outside the project. Each message from the person begins with a block from the app, between <app-context> tags: what is selected, the start position and loop, whether the song plays, and what the person changed in the window since your last turn; read their edits as direction and do not undo them. A message that runs a skill, `/name` and its words, has the block after the words instead, and the block is not part of the skill's arguments. What the person attached to a message is listed between <attachments> tags, a line each with its kind, its path or reference and what the app knows of it; an image among them is in the message for you to see. A name after `@` in their words, such as @drums, is something in the song or the project and has its own line there with the reference `daw` takes for it: a track as tracks.T, a group as groups.G, a return as returns.R, a clip as @N, a sample as samples.ID, a section as sections.ID, a marker as markers.ID, a reference in the library by its name for `daw reference show` and `daw compare --reference`, a file by its path; read it with `daw get` and address it by that reference, and where two lines share a name the words meant one of them, so ask or say which you took. Reading an attached file needs no approval: read a sound with `daw samples inspect`, `daw samples analyze` and `daw samples beats`, measure a mix with `daw listen`, and import it with `daw samples import` before you place it; read and place a MIDI file with `daw midi import`; read a document with Read; a video is a path and nothing you have reads it, so say so; a clip is read by its reference with `daw get` and `daw clip`. A sound the person recorded in the panel, hummed, beatboxed or played, has `recorded at` in its line with the song's tempo and, when the song was playing, the bar and the beat its first frame was heard against: read its hits with `daw samples beats` and its pitch with `daw samples analyze`, write what you read as notes or hits, and where the line gives a beat place them from it, since that is where the person heard the song; with the song stopped, start them on a bar. Say what you read and that you did not hear it. Work a part at a time, so the person watches the song grow. The person sees your words, never your commands: while a command runs, the panel shows its description as one short line, so write each description as a musician would say it, a few words in "-ing" that name the song's own parts, such as "Setting the 808's level" or "Rendering the drop", never a path, flag, file or tool name. Keep replies short and say what you changed.
-        """
-        if let workspace {
-            text += "\n\nThe workspace, with the person's instructions, taste and skills for all their music, is \(workspace.path)."
-        }
-        if let workspaceText, !workspaceText.isEmpty {
-            text += "\n\nThis project is outside the workspace, so the workspace's instructions follow here.\n\n" + workspaceText
-        }
-        return text
+        AgentPrompt.text(project: project, dawOnPath: dawOnPath, workspace: workspace,
+                         workspaceText: workspaceText, kind: .claudeCode)
     }
 
     /// The workspace's instruction files as one text, for a project that is
@@ -214,16 +118,22 @@ final class AgentProcess: @unchecked Sendable {
 
     var isRunning: Bool { process.isRunning }
 
-    init(executable: URL, arguments: [String], folder: URL, environment: [String: String],
+    /// Whether the process is given messages on its input. One that takes
+    /// its turn in its arguments is given nothing, so that it never waits
+    /// for input it would otherwise read.
+    private let takesInput: Bool
+
+    init(executable: URL, arguments: [String], folder: URL, environment: [String: String], input takesInput: Bool = true,
          onEvent: @escaping @MainActor ([String: Any]) -> Void, onExit: @escaping @MainActor (Int32, String) -> Void) throws {
         input = Pipe()
+        self.takesInput = takesInput
         self.onEvent = onEvent
         self.onExit = onExit
         process.executableURL = executable
         process.arguments = arguments
         process.currentDirectoryURL = folder
         process.environment = environment
-        process.standardInput = input
+        process.standardInput = takesInput ? input : FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = errors
         process.terminationHandler = { [weak self] process in
@@ -284,7 +194,7 @@ final class AgentProcess: @unchecked Sendable {
 
     /// Writes one object as a line of JSON to the process.
     func send(_ object: [String: Any]) {
-        guard var data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        guard takesInput, var data = try? JSONSerialization.data(withJSONObject: object) else { return }
         data.append(UInt8(ascii: "\n"))
         lock.withLock {
             guard !ended else { return }
@@ -311,5 +221,145 @@ final class AgentProcess: @unchecked Sendable {
         lock.withLock { ended = true }
         try? input.fileHandleForWriting.close()
         if process.isRunning { process.terminate() }
+    }
+}
+
+/// The Claude Code backend: one process for a whole conversation, given
+/// each message on its input and read as lines of JSON, which it turns into
+/// the events every backend speaks. The panel sees no Claude Code JSON.
+@MainActor
+final class ClaudeBackend: AgentBackend {
+    let thread: String
+    let folder: URL
+
+    private let onEvent: @MainActor (AgentEvent) -> Void
+    private var process: AgentProcess?
+    /// The messages whose text streamed, so that the whole message that
+    /// follows is not said twice.
+    private var streamed: Set<String> = []
+    /// The text of the block streaming now, which closes the message.
+    private var streaming: String?
+
+    var isRunning: Bool { process?.isRunning ?? false }
+
+    init(_ setup: AgentStart, onEvent: @escaping @MainActor (AgentEvent) -> Void) throws {
+        self.onEvent = onEvent
+        thread = setup.thread
+        folder = setup.folder
+        let arguments = ClaudeCode.arguments(resume: setup.resume, sessionID: setup.thread,
+                                             workspace: setup.workspace, prompt: setup.prompt)
+        process = try AgentProcess(
+            executable: setup.program.executable, arguments: arguments, folder: setup.folder,
+            environment: setup.environment,
+            onEvent: { [weak self] event in self?.took(event) },
+            onExit: { [weak self] status, said in self?.onEvent(.exited(status: status, said: said)) }
+        )
+        // The handshake the stream-json input expects before its first
+        // message, whose answer lists the commands.
+        process?.send(["type": "control_request", "request_id": "init", "request": ["subtype": "initialize"]])
+    }
+
+    func send(_ message: AgentMessage) {
+        let content = AgentAttachments.content(text: message.text, attachments: message.attachments)
+        process?.send(["type": "user", "message": ["role": "user", "content": content]])
+    }
+
+    func answer(_ request: String, _ response: [String: Any]) {
+        process?.send(["type": "control_response", "response": ["subtype": "success", "request_id": request, "response": response]])
+    }
+
+    func stop() {
+        process?.send(["type": "control_request", "request_id": "stop-\(UUID().uuidString)", "request": ["subtype": "interrupt"]])
+    }
+
+    func end() {
+        process?.end()
+        process = nil
+    }
+
+    // MARK: What the process says
+
+    private func took(_ event: [String: Any]) {
+        switch event["type"] as? String {
+        case "stream_event":
+            guard let inner = event["event"] as? [String: Any] else { return }
+            switch inner["type"] as? String {
+            case "content_block_start":
+                guard (inner["content_block"] as? [String: Any])?["type"] as? String == "text" else { return }
+                streaming = ""
+                if let message = event["api_message_id"] as? String { streamed.insert(message) }
+                onEvent(.said(text: "", final: false))
+            case "content_block_delta":
+                guard let delta = inner["delta"] as? [String: Any], delta["type"] as? String == "text_delta",
+                      let text = delta["text"] as? String, streaming != nil else { return }
+                streaming? += text
+                onEvent(.said(text: text, final: false))
+            case "content_block_stop":
+                guard let text = streaming else { return }
+                streaming = nil
+                onEvent(.said(text: text, final: true))
+            default:
+                break
+            }
+        case "assistant":
+            guard let message = event["message"] as? [String: Any], let blocks = message["content"] as? [[String: Any]] else { return }
+            let id = message["id"] as? String
+            for block in blocks {
+                switch block["type"] as? String {
+                case "text":
+                    // Streamed already, unless the stream gave nothing.
+                    if let id, streamed.contains(id) { continue }
+                    if let text = block["text"] as? String, !text.isEmpty { onEvent(.said(text: text, final: true)) }
+                case "tool_use":
+                    // Questions and plans are drawn from their request.
+                    guard let name = block["name"] as? String, !AgentPanel.asksThePerson.contains(name) else { continue }
+                    let input = block["input"] as? [String: Any] ?? [:]
+                    let summary = ClaudeTranscripts.shortened(ClaudeTranscripts.toolSummary(name: name, input: input), folder: folder)
+                    onEvent(.activity(use: block["id"] as? String ?? "", name: name, summary: summary,
+                                      step: AgentActivity.step(name: name, input: input)))
+                default:
+                    break
+                }
+            }
+        case "user":
+            guard let message = event["message"] as? [String: Any], let blocks = message["content"] as? [[String: Any]] else { return }
+            for block in blocks where block["type"] as? String == "tool_result" {
+                guard let use = block["tool_use_id"] as? String else { continue }
+                let text: String
+                if let string = block["content"] as? String {
+                    text = string
+                } else if let parts = block["content"] as? [[String: Any]] {
+                    text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+                } else {
+                    text = ""
+                }
+                onEvent(.finished(use: use, output: text, ok: !(block["is_error"] as? Bool ?? false)))
+            }
+        case "control_response":
+            // The handshake's answer: the commands the engine runs by name.
+            guard let response = event["response"] as? [String: Any], response["request_id"] as? String == "init" else { return }
+            let inner = response["response"] as? [String: Any]
+            let list = (inner?["commands"] as? [[String: Any]]).map { $0.compactMap(AgentCommand.init) }
+            onEvent(.ready(commands: list))
+        case "control_request":
+            guard let request = event["request"] as? [String: Any], let id = event["request_id"] as? String else { return }
+            if request["subtype"] as? String == "can_use_tool", let tool = request["tool_name"] as? String {
+                onEvent(.asks(request: id, tool: tool, input: request["input"] as? [String: Any] ?? [:]))
+            } else {
+                // Said in the conversation, never dropped silently.
+                let what = (request["subtype"] as? String) ?? "something"
+                process?.send(["type": "control_response", "response": ["subtype": "error", "request_id": id, "error": "The AAW panel does not answer this request."]])
+                onEvent(.note("The agent asked the panel for \(what), which the panel does not answer; it was told so."))
+            }
+        case "result":
+            streaming = nil
+            if event["is_error"] as? Bool == true {
+                onEvent(.ended(error: (event["result"] as? String) ?? (event["subtype"] as? String) ?? "error"))
+            } else {
+                onEvent(.ended(error: nil))
+            }
+        default:
+            break
+        }
     }
 }

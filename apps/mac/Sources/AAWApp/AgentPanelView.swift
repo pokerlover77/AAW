@@ -152,9 +152,9 @@ struct AgentPanelView: View {
     private func refusal(_ agent: AgentPanel) -> String? {
         switch agent.status {
         case .missing:
-            "Claude Code was not found on this Mac. Install it, sign in by running `claude` in a terminal, and choose View › Agent again."
+            "\(agent.kind.name) was not found on this Mac. Install it, \(agent.kind.signIn), and choose View › Agent again."
         case .signedOut:
-            "Claude Code is signed out. Run `claude` in a terminal and sign in, then ask again."
+            "\(agent.kind.name) is signed out. \(agent.kind.signInAgain.prefix(1).uppercased() + agent.kind.signInAgain.dropFirst()), then ask again."
         default:
             nil
         }
@@ -162,9 +162,9 @@ struct AgentPanelView: View {
 
     private func trouble(_ agent: AgentPanel) -> String? {
         switch agent.status {
-        case .missing: agent.entries.isEmpty ? nil : "Claude Code was not found. Install it and sign in, then try again."
-        case .signedOut: agent.entries.isEmpty ? nil : "Claude Code is signed out: run `claude` in a terminal and sign in."
-        case .failed(let reason): "Claude Code failed: \(reason.prefix(200))"
+        case .missing: agent.entries.isEmpty ? nil : "\(agent.kind.name) was not found. Install it and sign in, then try again."
+        case .signedOut: agent.entries.isEmpty ? nil : "\(agent.kind.name) is signed out: \(agent.kind.signInAgain)."
+        case .failed(let reason): "\(agent.kind.name) failed: \(reason.prefix(200))"
         case .unknown, .ready: nil
         }
     }
@@ -1206,8 +1206,8 @@ private struct CommandList: View {
     /// or nothing matching.
     private var empty: String {
         switch agent.status {
-        case .missing: "Claude Code was not found, so no skills are listed."
-        case .signedOut: "Claude Code is signed out, so no skills are listed."
+        case .missing: "\(agent.kind.name) was not found, so no skills are listed."
+        case .signedOut: "\(agent.kind.name) is signed out, so no skills are listed."
         default:
             if let chip = agent.chip, agent.oneSkillTaken {
                 "One skill a message: /\(chip.name) is chosen."
