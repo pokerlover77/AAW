@@ -560,8 +560,13 @@ final class AgentPanel {
         var path = located.path
         if let daw { path = daw.deletingLastPathComponent().path + ":" + path }
         environment["PATH"] = path
+        // The model and the effort are the person's, read as the turn
+        // starts: changing them in Settings takes the next turn, not a
+        // conversation of its own.
         let setup = AgentStart(thread: thread, resume: resume, folder: folder, workspace: workspace,
-                               prompt: prompt, program: located, environment: environment)
+                               prompt: prompt, program: located, environment: environment,
+                               model: kind == .codex ? CodexCLI.model() : nil,
+                               effort: kind == .codex ? CodexCLI.effort() : nil)
         handshook = false
         conversationKind = kind
         do {

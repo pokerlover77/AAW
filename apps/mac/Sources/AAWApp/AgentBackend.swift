@@ -82,9 +82,22 @@ public final class AgentChoice {
         didSet { if kind != oldValue { defaults.set(kind.rawValue, forKey: AgentKind.key) } }
     }
 
+    /// The model Codex runs, and how hard it thinks. Empty is Codex's own
+    /// choice in `~/.codex/config.toml`, which the panel then says nothing
+    /// about rather than guessing a name for.
+    var codexModel: String {
+        didSet { if codexModel != oldValue { defaults.set(codexModel, forKey: CodexCLI.modelKey) } }
+    }
+
+    var codexEffort: String {
+        didSet { if codexEffort != oldValue { defaults.set(codexEffort, forKey: CodexCLI.effortKey) } }
+    }
+
     public init(defaults: UserDefaults) {
         self.defaults = defaults
         kind = AgentKind.chosen(environment: [:], defaults: defaults)
+        codexModel = CodexCLI.model(environment: [:], defaults: defaults) ?? ""
+        codexEffort = CodexCLI.effort(environment: [:], defaults: defaults) ?? ""
     }
 }
 
@@ -143,6 +156,12 @@ struct AgentStart {
     var program: AgentProgram
     /// The environment the agent inherits, `daw` ahead on its PATH.
     var environment: [String: String]
+    /// The model the agent runs and how hard it thinks, as Settings › Agent
+    /// sets them; nil leaves the agent its own choice. Codex takes both as
+    /// flags of a turn; Claude Code is given neither and runs the model its
+    /// own settings name.
+    var model: String? = nil
+    var effort: String? = nil
 }
 
 /// A message as the panel sends it: the person's words with the app's

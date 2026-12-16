@@ -9,6 +9,42 @@ enum CodexCLI {
     /// run or a test, as `AAW_AGENT` does for Claude Code.
     static let override = "AAW_CODEX"
 
+    /// The model Codex runs and how hard it thinks, as Settings › Agent
+    /// keeps them. An empty choice is Codex's own: the panel then passes
+    /// neither and `~/.codex/config.toml` decides, which is where a person
+    /// who sets one model for everything already keeps it.
+    static let modelKey = "agent.codex.model"
+    static let effortKey = "agent.codex.effort"
+    /// `AAW_CODEX_MODEL` and `AAW_CODEX_EFFORT` set them for a scripted run
+    /// or a test, over the choice in Settings, as `AAW_AGENT_KIND` does for
+    /// the agent itself.
+    static let modelOverride = "AAW_CODEX_MODEL"
+    static let effortOverride = "AAW_CODEX_EFFORT"
+
+    /// The efforts Codex takes, least first. "" is its own config's.
+    static let efforts = ["", "minimal", "low", "medium", "high", "xhigh"]
+
+    /// The model, or nil for Codex's own choice.
+    static func model(environment: [String: String] = ProcessInfo.processInfo.environment,
+                      defaults: UserDefaults = .standard) -> String? {
+        chosen(environment[modelOverride] ?? defaults.string(forKey: modelKey))
+    }
+
+    /// The reasoning effort, or nil for Codex's own choice. A word Codex
+    /// does not take is left out rather than passed on: a turn refused for
+    /// a stale setting would read as the agent failing.
+    static func effort(environment: [String: String] = ProcessInfo.processInfo.environment,
+                       defaults: UserDefaults = .standard) -> String? {
+        chosen(environment[effortOverride] ?? defaults.string(forKey: effortKey)).flatMap {
+            efforts.contains($0) ? $0 : nil
+        }
+    }
+
+    private static func chosen(_ text: String?) -> String? {
+        let word = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return word.isEmpty ? nil : word
+    }
+
     /// Where the person's login shell finds `codex`; nil when it finds none.
     static func locate(environment: [String: String] = ProcessInfo.processInfo.environment) -> AgentProgram? {
         AgentPrograms.locate(name: "codex", override: override, usual: { home in
@@ -23,11 +59,16 @@ enum CodexCLI {
     /// later turn of a conversation resumes its thread. The options come
     /// before `resume`, which takes none of them itself, and the prompt is a
     /// positional argument, so that the process never waits on its input.
-    static func arguments(resume: String?, folder: URL, workspace: URL?, images: [String] = [], prompt: String) -> [String] {
+    /// The model and the effort are given as Codex's own flag and config
+    /// key, so that a turn from the panel is the turn a terminal would run.
+    static func arguments(resume: String?, folder: URL, workspace: URL?, images: [String] = [],
+                          model: String? = nil, effort: String? = nil, prompt: String) -> [String] {
         var arguments = ["exec", "--json", "--cd", folder.path]
         if let workspace, workspace.standardizedFileURL.path != folder.standardizedFileURL.path {
             arguments += ["--add-dir", workspace.path]
         }
+        if let model, !model.isEmpty { arguments += ["-m", model] }
+        if let effort, !effort.isEmpty { arguments += ["-c", "model_reasoning_effort=\(effort)"] }
         arguments += ["-s", "workspace-write", "--skip-git-repo-check"]
         if let resume { arguments += ["resume", resume] }
         for image in images.prefix(AgentAttachments.mostImages) { arguments += ["-i", image] }
@@ -184,7 +225,7 @@ final class CodexBackend: AgentBackend {
             attachment.kind == .image ? attachment.path : nil
         }.filter { FileManager.default.fileExists(atPath: $0) }
         let arguments = CodexCLI.arguments(resume: threadID, folder: setup.folder, workspace: setup.workspace,
-                                           images: images, prompt: text)
+                                           images: images, model: setup.model, effort: setup.effort, prompt: text)
         reading = CodexEvents.Reading()
         do {
             process = try AgentProcess(

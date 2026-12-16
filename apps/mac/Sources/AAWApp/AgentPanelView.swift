@@ -183,6 +183,15 @@ private struct Header: View {
     let agent: AgentPanel
     @State private var showsThreads = false
 
+    /// The model and effort the header says, or nil where the agent's own
+    /// settings choose them and the app knows no name to show.
+    static func model(_ kind: AgentKind, environment: [String: String] = ProcessInfo.processInfo.environment,
+                      defaults: UserDefaults = .standard) -> String? {
+        guard kind == .codex, let model = CodexCLI.model(environment: environment, defaults: defaults) else { return nil }
+        guard let effort = CodexCLI.effort(environment: environment, defaults: defaults) else { return model }
+        return "\(model) · \(effort)"
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             Text(agent.current.map { $0.title.isEmpty ? "Untitled conversation" : $0.title } ?? "New conversation")
@@ -191,6 +200,19 @@ private struct Header: View {
                 .lineLimit(1)
                 .accessibilityLabel("Conversation")
             Spacer(minLength: 0)
+            // Which model is answering, where the answer is. A turn that
+            // comes back worse than the last one is the moment a person
+            // wants this, and reading it out of a config file by hand is
+            // not an answer.
+            if let says = Header.model(agent.kind) {
+                Text(says)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                    .help("\(agent.kind.name) answers this conversation, running \(says)")
+                    .accessibilityLabel("Model")
+            }
             if agent.working {
                 Button {
                     agent.stop()

@@ -195,6 +195,11 @@ struct AgentSettingsTab: View {
     /// What each agent is called in the menu.
     static func name(_ kind: AgentKind) -> String { kind.name }
 
+    /// What an effort is called in the menu; the empty one is Codex's own.
+    static func effortName(_ effort: String) -> String {
+        effort.isEmpty ? "From your Codex config" : effort.capitalized
+    }
+
     var body: some View {
         Form {
             Section {
@@ -207,6 +212,20 @@ struct AgentSettingsTab: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if choice.kind == .codex {
+                Section {
+                    TextField("Model:", text: $choice.codexModel, prompt: Text("From your Codex config"))
+                    Picker("Thinks:", selection: $choice.codexEffort) {
+                        ForEach(CodexCLI.efforts, id: \.self) { effort in
+                            Text(Self.effortName(effort)).tag(effort)
+                        }
+                    }
+                    Text("The model Codex runs for the panel, and how hard it thinks, given as `-m` and `model_reasoning_effort` on each turn. Left empty, the panel passes neither and the model in `~/.codex/config.toml` answers, the same one a turn in a terminal would run. The panel's header says which model is answering a conversation.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Section {
                 Picker("Text Size:", selection: $text.size) {

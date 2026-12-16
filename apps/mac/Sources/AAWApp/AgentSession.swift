@@ -216,11 +216,27 @@ final class AgentProcess: @unchecked Sendable {
         }
     }
 
-    /// Stops the process now.
+    /// How long a process stopped by `kill` is given to end on its own
+    /// before it is ended for it.
+    static let graceSeconds = 1.5
+
+    /// Stops the process now: SIGTERM first, so an agent closes its own
+    /// record of the turn, and SIGKILL if it is still there a moment
+    /// later. The second signal is the point of this. A `codex exec` turn
+    /// has been seen to outlive the app that sent it by about an hour,
+    /// going on editing the song with no window open and nothing left to
+    /// stop it, while the cell it was for read `interrupted` — the one way
+    /// a turn can both spend the person's money and change their song
+    /// after the app has told them it is gone.
     func kill() {
         lock.withLock { ended = true }
         try? input.fileHandleForWriting.close()
-        if process.isRunning { process.terminate() }
+        guard process.isRunning else { return }
+        process.terminate()
+        let deadline = Date() + Self.graceSeconds
+        while process.isRunning, Date() < deadline { usleep(20_000) }
+        guard process.isRunning else { return }
+        Darwin.kill(process.processIdentifier, SIGKILL)
     }
 }
 

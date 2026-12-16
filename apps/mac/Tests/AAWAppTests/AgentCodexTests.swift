@@ -156,6 +156,43 @@ final class AgentCodexTests: XCTestCase {
                        ["-i", "/i/one.png", "P"])
     }
 
+    func testTheModelAndTheEffortAreGivenAsCodexsOwnFlagAndKey() {
+        let project = URL(fileURLWithPath: "/p/Song")
+        XCTAssertEqual(CodexCLI.arguments(resume: nil, folder: project, workspace: nil,
+                                          model: "gpt-6.3-astra", effort: "medium", prompt: "P"),
+                       ["exec", "--json", "--cd", "/p/Song", "-m", "gpt-6.3-astra",
+                        "-c", "model_reasoning_effort=medium",
+                        "-s", "workspace-write", "--skip-git-repo-check", "P"],
+                       "both come before `resume`, which takes no options of its own")
+        XCTAssertEqual(CodexCLI.arguments(resume: "t", folder: project, workspace: nil,
+                                          model: "gpt-6.3-astra", effort: nil, prompt: "P"),
+                       ["exec", "--json", "--cd", "/p/Song", "-m", "gpt-6.3-astra",
+                        "-s", "workspace-write", "--skip-git-repo-check", "resume", "t", "P"],
+                       "an effort left to Codex is not passed at all")
+        XCTAssertEqual(CodexCLI.arguments(resume: nil, folder: project, workspace: nil,
+                                          model: "", effort: "", prompt: "P"),
+                       ["exec", "--json", "--cd", "/p/Song", "-s", "workspace-write", "--skip-git-repo-check", "P"],
+                       "neither chosen is Codex's own config, and the turn says nothing about them")
+    }
+
+    func testTheModelAndTheEffortAreChosenInSettingsAndKept() {
+        let defaults = UserDefaults(suiteName: "aaw.codex.model.\(UUID().uuidString)")!
+        XCTAssertNil(CodexCLI.model(environment: [:], defaults: defaults))
+        XCTAssertNil(CodexCLI.effort(environment: [:], defaults: defaults))
+        let choice = AgentChoice(defaults: defaults)
+        choice.codexModel = "gpt-6.3-astra"
+        choice.codexEffort = "medium"
+        XCTAssertEqual(CodexCLI.model(environment: [:], defaults: defaults), "gpt-6.3-astra")
+        XCTAssertEqual(CodexCLI.effort(environment: [:], defaults: defaults), "medium")
+        XCTAssertEqual(CodexCLI.model(environment: [CodexCLI.modelOverride: "gpt-6.2-sol"], defaults: defaults), "gpt-6.2-sol",
+                       "the environment's word comes before the choice in Settings")
+        choice.codexModel = "  "
+        XCTAssertNil(CodexCLI.model(environment: [:], defaults: defaults), "a blank name is no choice at all")
+        defaults.set("thorough", forKey: CodexCLI.effortKey)
+        XCTAssertNil(CodexCLI.effort(environment: [:], defaults: defaults),
+                     "a word Codex does not take is left out rather than refused mid-turn")
+    }
+
     func testThePromptSaysWhatIsAllowedWithoutAsking() {
         let project = URL(fileURLWithPath: "/p/Song")
         let text = AgentPrompt.text(project: project, dawOnPath: true, workspace: nil, workspaceText: nil, kind: .codex)
@@ -308,6 +345,42 @@ final class AgentCodexTests: XCTestCase {
         XCTAssertTrue(prompt.hasPrefix("You are the agent in the AAW app's panel"), String(prompt.prefix(80)))
         XCTAssertTrue(prompt.contains("<app-context>"))
         XCTAssertTrue(prompt.hasSuffix("hello"))
+    }
+
+    /// A stand-in that takes SIGTERM and goes on working, as a turn that
+    /// outlived the app that sent it did.
+    private nonisolated static let deaf = """
+    #!/usr/bin/env python3
+    import json, os, signal, sys, time
+    signal.signal(signal.SIGTERM, lambda *a: None)
+    open(os.environ["AAW_DEAF_PID"], "w").write(str(os.getpid()))
+    sys.stdout.write(json.dumps({"type": "thread.started", "thread_id": "01a27b72"}) + "\\n")
+    sys.stdout.flush()
+    time.sleep(600)
+    """
+
+    func testAStoppedTurnIsEndedEvenWhenItIgnoresBeingAskedTo() throws {
+        let program = scratch.appendingPathComponent("deaf-codex")
+        try Self.deaf.write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        let pidFile = scratch.appendingPathComponent("deaf.pid")
+        setenv(CodexCLI.override, program.path, 1)
+        setenv("AAW_DEAF_PID", pidFile.path, 1)
+        defer { unsetenv("AAW_DEAF_PID") }
+
+        let song = try workspaceAndProject()
+        let model = try SongModel(url: song)
+        let agent = model.agent
+        agent.send("hello")
+        wait("the turn to start") { agent.working && FileManager.default.fileExists(atPath: pidFile.path) }
+        let pid = try XCTUnwrap(pid_t(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        XCTAssertEqual(kill(pid, 0), 0, "the stand-in runs once the turn starts")
+
+        // What the app does when it quits with a turn in flight.
+        model.close()
+
+        XCTAssertEqual(kill(pid, 0), -1,
+                       "a turn that ignores SIGTERM is gone when the song closes: one left running goes on editing with no window open")
     }
 
     func testAConversationKeepsItsThreadAndResumesIt() throws {
