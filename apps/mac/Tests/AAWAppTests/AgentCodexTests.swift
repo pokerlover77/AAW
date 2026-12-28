@@ -149,11 +149,11 @@ final class AgentCodexTests: XCTestCase {
         XCTAssertEqual(CodexCLI.arguments(resume: nil, folder: project, workspace: project, prompt: "P"),
                        ["exec", "--json", "--cd", "/p/Song", "-s", "workspace-write", "--skip-git-repo-check", "P"],
                        "a workspace that is the project itself is not added twice")
-        XCTAssertEqual(Array(CodexCLI.arguments(resume: "t", folder: project, workspace: nil, images: ["/i/one.png"], prompt: "P").suffix(5)),
-                       ["resume", "t", "-i", "/i/one.png", "P"],
+        XCTAssertEqual(Array(CodexCLI.arguments(resume: "t", folder: project, workspace: nil, images: ["/i/one.png"], prompt: "P").suffix(6)),
+                       ["resume", "t", "-i", "/i/one.png", "--", "P"],
                        "an image goes with the words it came with, after `resume`, whose own `-i` takes it")
-        XCTAssertEqual(Array(CodexCLI.arguments(resume: nil, folder: project, workspace: nil, images: ["/i/one.png"], prompt: "P").suffix(3)),
-                       ["-i", "/i/one.png", "P"])
+        XCTAssertEqual(Array(CodexCLI.arguments(resume: nil, folder: project, workspace: nil, images: ["/i/one.png"], prompt: "P").suffix(4)),
+                       ["-i", "/i/one.png", "--", "P"])
     }
 
     func testTheModelAndTheEffortAreGivenAsCodexsOwnFlagAndKey() {

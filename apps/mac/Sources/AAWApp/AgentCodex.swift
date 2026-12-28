@@ -71,7 +71,10 @@ enum CodexCLI {
         if let effort, !effort.isEmpty { arguments += ["-c", "model_reasoning_effort=\(effort)"] }
         arguments += ["-s", "workspace-write", "--skip-git-repo-check"]
         if let resume { arguments += ["resume", resume] }
-        for image in images.prefix(AgentAttachments.mostImages) { arguments += ["-i", image] }
+        let attachedImages = images.prefix(AgentAttachments.mostImages)
+        for image in attachedImages { arguments += ["-i", image] }
+        // The image flag takes multiple files. End its arguments before the prompt.
+        if !attachedImages.isEmpty { arguments.append("--") }
         arguments.append(prompt)
         return arguments
     }
