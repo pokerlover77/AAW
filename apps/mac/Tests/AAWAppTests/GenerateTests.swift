@@ -88,28 +88,6 @@ final class GenerateTests: XCTestCase {
         XCTAssertNotNil(request.problem)
     }
 
-    func testChatGenerationDistinguishesDescriptionsFromOtherRequests() {
-        guard case .needsDescription = AgentAudioGeneration.parse("Could you generate some audio?"),
-              case .needsDescription = AgentAudioGeneration.parse("Generate audio with") else {
-            return XCTFail("A bare request needs a description")
-        }
-        guard case .generate(let sound) = AgentAudioGeneration.parse("Could you create a 2-second sound effect of rain on a roof?"),
-              case .generate(let loop) = AgentAudioGeneration.parse("Make me a 4-bar audio loop: low machine hum"),
-              case .generate(let described) = AgentAudioGeneration.parse("Generate a warm rain sound") else {
-            return XCTFail("A direct request should run in the app")
-        }
-        XCTAssertEqual(sound.text, "rain on a roof?")
-        XCTAssertEqual(sound.arguments(song: ".", asUser: false), ["generate", "sound", ".", "rain on a roof?", "--seconds", "2"])
-        XCTAssertEqual(loop.arguments(song: ".", asUser: false), ["generate", "sound", ".", "low machine hum", "--loop", "--bars", "4"])
-        XCTAssertEqual(described.text, "warm rain")
-        for request in ["Can you explain how to generate audio?", "Generate audio using Sound",
-                        "Generate audio with Sound?", "Generate audio only: rain", "Generate sound: rain, no clip",
-                        "Generate a loop of rain and leave it in the browser", "Generate audio: rain. Drop it on drums at 2:30",
-                        "Generate audio of rain and put it on @effects", "Generate music: nocturnal and sparse"] {
-            XCTAssertNil(AgentAudioGeneration.parse(request), request)
-        }
-    }
-
     /// Generate Again asks for what the result was asked for.
     func testAgainAsksForWhatTheResultWasAskedFor() {
         let sound = GenerateRequest(again: result(kind: "sound", asked: 4))

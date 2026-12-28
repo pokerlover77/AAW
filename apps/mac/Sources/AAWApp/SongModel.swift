@@ -701,11 +701,6 @@ public final class SongModel {
     /// Makes an edit. `then` is called with the keys of what the edit made,
     /// once the arrangement shows it.
     func edit(_ edit: Edit, then: (@MainActor ([UInt64]) -> Void)? = nil) {
-        self.edit(edit, onFailure: nil, then: then)
-    }
-
-    private func edit(_ edit: Edit, onFailure: (@MainActor (String) -> Void)?,
-                      then: (@MainActor ([UInt64]) -> Void)?) {
         flushDrag()
         commands.async { [song, weak self] in
             let result = Result { try song.edit(edit: edit, gesture: nil) }
@@ -713,9 +708,7 @@ public final class SongModel {
                 MainActor.assumeIsolated {
                     switch result {
                     case .success(let made): then?(made)
-                    case .failure(let error):
-                        let reason = Self.reason(error)
-                        if let onFailure { onFailure(reason) } else { self?.refuse(reason) }
+                    case .failure(let error): self?.refuse(Self.reason(error))
                     }
                 }
             }
@@ -2034,21 +2027,17 @@ public final class SongModel {
     /// or with no track on a new one after the others, named after `name`.
     /// The file is copied into the project first, and the song grows to hold
     /// a clip that ends past its end.
-    func addClip(path: String, name: String, note: String?, to track: UInt64?, at beat: Double,
-                 onFailure: (@MainActor (String) -> Void)? = nil, then: (@MainActor () -> Void)? = nil) {
+    func addClip(path: String, name: String, note: String?, to track: UInt64?, at beat: Double) {
         let index = UInt32(arrangement.tracks.count)
-        copy(path, note: note, onFailure: onFailure) { model, asset in
-            model.edit(.sampleClip(asset: asset, name: name, track: track, index: index, at: beat),
-                       onFailure: onFailure) { [weak model] made in
+        copy(path, note: note) { model, asset in
+            model.edit(.sampleClip(asset: asset, name: name, track: track, index: index, at: beat)) { [weak model] made in
                 // The clip is the last of what the edit made, after a new track.
                 if let clip = made.last { model?.select(clips: [clip], focus: clip) }
-                then?()
             }
         }
     }
 
-    /// Generated files land as audio clips. A MIDI track, group, or empty
-    /// selection gives the clip its own audio track.
+    /// Generated files land on the selected audio track or get a new track.
     var selectedAudioTrack: TrackView? {
         guard case .track(let key) = selectedRow else { return nil }
         return arrangement.tracks.first { $0.key == key && !$0.midi }
@@ -2200,8 +2189,7 @@ public final class SongModel {
 
     /// Copies a sample file into the project, off the main thread, and hands
     /// the copy on; the original stays as it is.
-    private func copy(_ path: String, note: String?, onFailure: (@MainActor (String) -> Void)? = nil,
-                      then: @escaping @MainActor (SongModel, Asset) -> Void) {
+    private func copy(_ path: String, note: String?, then: @escaping @MainActor (SongModel, Asset) -> Void) {
         let song = url.path
         imports.async { [weak self] in
             let copied = Result { try libraryImport(song: song, source: path, rootNote: note) }
@@ -2209,9 +2197,7 @@ public final class SongModel {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     switch copied {
-                    case .failure(let error):
-                        let reason = Self.reason(error)
-                        if let onFailure { onFailure(reason) } else { self.refuse(reason) }
+                    case .failure(let error): self.refuse(Self.reason(error))
                     case .success(let asset): then(self, asset)
                     }
                 }

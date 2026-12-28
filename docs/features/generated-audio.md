@@ -420,14 +420,14 @@ Finder**. The search field narrows the list by description, title and ID.
 **Import Audio File…** inserts a local audio file from another model into
 the arrangement at the same destination. It works without a generation key.
 
-In chat, “Generate audio: rain on a metal roof” asks the app to generate
-the sound and insert it. “Generate a 2-bar loop: crackling tape” requests a
-loop timed to the project. A request without a description asks what
-to make. Chat generation uses the agent's daily budget and captures the
-selected audio track and start position when the request starts. Requests
-that name another provider or a more specific destination go through the
-chat agent, which can import an audio file from a connected provider when
-that file is available locally.
+Ask in chat for audio in your own words, such as “Make me a rain sound for
+the intro.” The agent interprets the request in context, uses ChatGPT Sound
+when connected, saves the WAV, and inserts it into the project. If you say
+“generate audio” and the conversation supplies a description, the agent can
+use it. If the description is missing, it asks what to make. Placement
+defaults to the project’s start position on the selected audio track or on
+a new track. You can specify a different destination or ask to keep the
+result as a sample.
 
 ## Not built yet
 

@@ -93,8 +93,6 @@ final class AgentPanel {
     private(set) var entries: [Entry] = []
     /// Whether the agent is on a turn.
     private(set) var working = false
-    @ObservationIgnored private var audioGeneration: DawProcess?
-    private(set) var placingGeneratedAudio = false
     private(set) var status = Status.unknown
     /// The entry whose text is streaming in, for the cursor at its end.
     private(set) var streamingID: Int?
@@ -263,11 +261,9 @@ final class AgentPanel {
     @ObservationIgnored private var ids = 0
     /// The environment of the app, which the agent inherits.
     @ObservationIgnored private let environment: [String: String]
-    @ObservationIgnored private let audioDaw: URL?
 
-    init(environment: [String: String] = ProcessInfo.processInfo.environment, audioDaw: URL? = Exporter.daw) {
+    init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.environment = environment
-        self.audioDaw = audioDaw
     }
 
     /// The project's folder, where the agent works.
@@ -487,14 +483,10 @@ final class AgentPanel {
         stopping = false
         // A new conversation takes the ID its warmed process was started under.
         let id = currentID ?? processThread ?? UUID().uuidString.lowercased()
-        let isNew = current == nil
+        let isNew = currentID == nil
         currentID = id
-        if attached.isEmpty, let audio = AgentAudioGeneration.parse(text) {
-            generateAudio(audio, in: song)
-            return
-        }
         let context = song.agentContext(since: lastTurnRevision)
-            + "\nStart offset in quarter-note beats: \(song.transport.cue).\n\n" + AgentAudioGeneration.guidance
+            + "\n\n" + AgentAudioGeneration.context(cue: song.transport.cue, trackID: song.selectedAudioTrack?.id)
         let message = AgentAttachments.content(text: AppContext.wrap(context: context, text: text, attachments: attached), attachments: attached)
         Task { [weak self] in
             guard let self else { return }
@@ -517,64 +509,6 @@ final class AgentPanel {
             }
             process?.send(["type": "user", "message": ["role": "user", "content": message]])
         }
-    }
-
-    private func generateAudio(_ intent: AgentAudioGeneration, in song: SongModel) {
-        guard case .generate(let request) = intent else {
-            if draft.isEmpty { draft = "Generate audio: " }
-            finishAudioGeneration("What should the audio sound like? Describe it after “Generate audio,” for example “rain on a metal roof.”")
-            return
-        }
-        if let problem = request.problem {
-            finishAudioGeneration(problem)
-            return
-        }
-        let beat = song.transport.cue
-        let target = song.selectedAudioTrack
-        let entry = next()
-        let description = "Generating audio"
-        let step = AgentActivity.Step(kind: .generating, label: description)
-        entries.append(.tool(id: entry, use: "generate-\(entry)", name: "generate", summary: description,
-                             result: nil, failed: false, step: step))
-        audioGeneration = song.generator.generateForAgent(request, song: song.url, using: audioDaw) { [weak self, weak song] outcome in
-            guard let self, let song, let index = entries.firstIndex(where: { $0.id == entry }) else { return }
-            audioGeneration = nil
-            switch outcome {
-            case .cancelled: finishAudioGeneration("Stopped generating. The request may still count toward the agent’s daily budget.")
-            case .failed(let reason):
-                let message = reason.hasPrefix("No ElevenLabs key")
-                    ? "Add an ElevenLabs key in AAW › Settings › ElevenLabs, then try again."
-                    : reason
-                finishAudioGeneration(message)
-            case .done(let data):
-                let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-                guard let path = reply?["generated_file"] as? String, let name = reply?["sample_id"] as? String else {
-                    finishAudioGeneration("Generation returned no audio file.")
-                    return
-                }
-                let placing = "Inserting audio clip"
-                entries[index] = .tool(id: entry, use: "generate-\(entry)", name: "generate", summary: placing,
-                                       result: nil, failed: false, step: .init(kind: .importing, label: placing))
-                placingGeneratedAudio = true
-                let track = target.flatMap { original in song.arrangement.tracks.first { $0.key == original.key && !$0.midi } }
-                let position = TimelineLayout.position(beat, beatsPerBar: song.arrangement.barBeats, beatUnit: song.arrangement.beatUnit)
-                song.addClip(path: path, name: name, note: nil, to: track?.key, at: beat, onFailure: { [weak self] reason in
-                    self?.finishAudioGeneration("Generated \(name). Could not insert the audio clip. \(reason)")
-                }) { [weak self] in
-                    let destination = track.map { "on \($0.name)" } ?? "on a new audio track"
-                    self?.finishAudioGeneration("Inserted \(name) \(destination) at \(position).")
-                }
-            }
-        }
-        if audioGeneration == nil {
-            finishAudioGeneration("Audio generation is already running for this project.")
-        }
-    }
-
-    private func finishAudioGeneration(_ message: String) {
-        placingGeneratedAudio = false
-        note(message)
-        working = false
     }
 
     /// Whether a thread has had a turn, so that its process resumes it
@@ -1089,8 +1023,6 @@ final class AgentPanel {
 
     /// Interrupts the turn.
     func stop() {
-        if let audioGeneration { audioGeneration.cancel(); return }
-        guard !placingGeneratedAudio else { return }
         guard working, let process else { return }
         stopping = true
         process.send(["type": "control_request", "request_id": "stop-\(next())", "request": ["subtype": "interrupt"]])
@@ -1277,7 +1209,6 @@ final class AgentPanel {
         process = nil
         processThread = nil
         processFolder = nil
-        guard audioGeneration == nil, !placingGeneratedAudio else { return }
         let reason = said.trimmingCharacters(in: .whitespacesAndNewlines)
         if status != 0 {
             if Self.isSignedOut(reason) {
@@ -1325,7 +1256,6 @@ final class AgentPanel {
     /// The window is closing: a sound still recording is dropped, since
     /// nothing would attach it.
     func close() {
-        audioGeneration?.cancel()
         stopListening()
         cancelRecording()
         endProcess()

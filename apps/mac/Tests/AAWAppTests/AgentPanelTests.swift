@@ -70,6 +70,11 @@ final class AgentPanelTests: XCTestCase {
             if text.startswith("<attachments>"):
                 text = text[text.find("</attachments>") + 14:].strip()
             out({"type": "system", "subtype": "init", "session_id": "s"})
+            if text.endswith(("Generate audio", "Rain on a metal roof", "Could you make a warm wind sound?")):
+                answer = "What should it sound like?" if text.endswith("Generate audio") else "I can use Sound for that."
+                out({"type": "assistant", "message": {"id": "audio", "role": "assistant", "content": [{"type": "text", "text": answer}]}})
+                out({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": "s"})
+                continue
             if text.endswith("signout"):
                 out({"type": "result", "subtype": "error", "is_error": True, "result": "Not logged in · Please run /login", "session_id": "s"})
                 continue
@@ -219,48 +224,33 @@ final class AgentPanelTests: XCTestCase {
         try logged().compactMap { ($0["message"] as? [String: Any])?["content"] as? String }
     }
 
-    func testChatGeneratesAudioAndInsertsItAtTheCue() throws {
+    func testAudioGenerationRequestsReachChatWithPlacementContext() throws {
         let song = try workspaceAndProject()
-        let file = try AgentAttachmentsTests.files(in: scratch).wav
-        let daw = scratch.appendingPathComponent("fake-daw")
-        try #"""
-        #!/bin/sh
-        printf '%s\n' "$@" > "$0.args"
-        cat "$0.json"
-        """#.write(to: daw, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: daw.path)
-        let reply = try JSONSerialization.data(withJSONObject: ["generated_file": file.path, "sample_id": "metal-roof"])
-        try reply.write(to: daw.appendingPathExtension("json"))
+        try """
+        session: {length_beats: 16}
+        tracks:
+        - {id: ambience}
+        """.write(to: song, atomically: true, encoding: .utf8)
         let model = try SongModel(url: song)
-        let agent = AgentPanel(audioDaw: daw)
-        agent.song = model
-        defer { agent.close(); model.close() }
+        defer { model.close() }
 
         model.locate(2.5)
         wait("the cue changes") { model.transport.cue == 2.5 }
-        agent.send("Generate audio")
-        XCTAssertTrue(agent.entries.last?.description.contains("What should the audio sound like?") == true)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: daw.appendingPathExtension("args").path))
+        model.select(row: .track(try XCTUnwrap(model.arrangement.tracks.first).key))
 
-        agent.send("Generate audio: rain on a metal roof")
-        wait("an audio clip is inserted") { !agent.working && model.arrangement.tracks.last?.audio.count == 1 }
-        let track = try XCTUnwrap(model.arrangement.tracks.last)
-        XCTAssertFalse(track.midi)
-        XCTAssertEqual(track.audio.first?.at, 2.5)
-        XCTAssertTrue(agent.entries.last?.description.contains("Inserted metal-roof") == true)
-        let args = try String(contentsOf: daw.appendingPathExtension("args"), encoding: .utf8)
-        XCTAssertEqual(args.split(separator: "\n").map(String.init), ["generate", "sound", song.path, "rain on a metal roof"])
-
-        model.select(row: .track(track.key))
-        model.locate(1)
-        wait("the new cue changes") { model.transport.cue == 1 }
-        agent.send("Create a sound of rain on a metal roof")
-        model.locate(0)
-        wait("the selected track gets the new clip") {
-            !agent.working && model.arrangement.tracks.last?.audio.count == 2
+        let requests = ["Generate audio", "Rain on a metal roof", "Could you make a warm wind sound?"]
+        for text in requests {
+            model.agent.send(text)
+            wait("the audio request reaches chat") { !model.agent.working }
         }
-        XCTAssertEqual(model.arrangement.tracks.count, 1)
-        XCTAssertEqual(Set(model.arrangement.tracks.last?.audio.map(\.at) ?? []), [1, 2.5])
+        let sent = try messages()
+        XCTAssertEqual(sent.map(AppContext.strip), requests)
+        for turn in sent {
+            XCTAssertTrue(turn.contains("audiogen:generate-audio"))
+            XCTAssertTrue(turn.contains("the selected audio track with ID ambience at beat 2.5"))
+            XCTAssertTrue(turn.contains("daw audio add . TRACK ID --at BEAT"))
+        }
+        XCTAssertEqual(model.arrangement.tracks.first?.audio.count, 0)
     }
 
     func testAConversationStreamsRunsDawAndAsksAboutTheRest() throws {
