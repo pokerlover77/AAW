@@ -152,9 +152,9 @@ struct AgentPanelView: View {
     private func refusal(_ agent: AgentPanel) -> String? {
         switch agent.status {
         case .missing:
-            "Claude Code was not found on this Mac. Install it, sign in by running `claude` in a terminal, and choose View › Agent again."
+            "\(agent.kind.name) was not found on this Mac. Install it, \(agent.kind.signIn), and choose View › Agent again."
         case .signedOut:
-            "Claude Code is signed out. Run `claude` in a terminal and sign in, then ask again."
+            "\(agent.kind.name) is signed out. \(agent.kind.signInAgain.prefix(1).uppercased() + agent.kind.signInAgain.dropFirst()), then ask again."
         default:
             nil
         }
@@ -162,9 +162,9 @@ struct AgentPanelView: View {
 
     private func trouble(_ agent: AgentPanel) -> String? {
         switch agent.status {
-        case .missing: agent.entries.isEmpty ? nil : "Claude Code was not found. Install it and sign in, then try again."
-        case .signedOut: agent.entries.isEmpty ? nil : "Claude Code is signed out: run `claude` in a terminal and sign in."
-        case .failed(let reason): "Claude Code failed: \(reason.prefix(200))"
+        case .missing: agent.entries.isEmpty ? nil : "\(agent.kind.name) was not found. Install it and sign in, then try again."
+        case .signedOut: agent.entries.isEmpty ? nil : "\(agent.kind.name) is signed out: \(agent.kind.signInAgain)."
+        case .failed(let reason): "\(agent.kind.name) failed: \(reason.prefix(200))"
         case .unknown, .ready: nil
         }
     }
@@ -183,6 +183,15 @@ private struct Header: View {
     let agent: AgentPanel
     @State private var showsThreads = false
 
+    /// The model and effort the header says, or nil where the agent's own
+    /// settings choose them and the app knows no name to show.
+    static func model(_ kind: AgentKind, environment: [String: String] = ProcessInfo.processInfo.environment,
+                      defaults: UserDefaults = .standard) -> String? {
+        guard kind == .codex, let model = CodexCLI.model(environment: environment, defaults: defaults) else { return nil }
+        guard let effort = CodexCLI.effort(environment: environment, defaults: defaults) else { return model }
+        return "\(model) · \(effort)"
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             Text(agent.current.map { $0.title.isEmpty ? "Untitled conversation" : $0.title } ?? "New conversation")
@@ -191,6 +200,19 @@ private struct Header: View {
                 .lineLimit(1)
                 .accessibilityLabel("Conversation")
             Spacer(minLength: 0)
+            // Which model is answering, where the answer is. A turn that
+            // comes back worse than the last one is the moment a person
+            // wants this, and reading it out of a config file by hand is
+            // not an answer.
+            if let says = Header.model(agent.kind) {
+                Text(says)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                    .help("\(agent.kind.name) answers this conversation, running \(says)")
+                    .accessibilityLabel("Model")
+            }
             if agent.working {
                 Button {
                     agent.stop()
@@ -1206,8 +1228,8 @@ private struct CommandList: View {
     /// or nothing matching.
     private var empty: String {
         switch agent.status {
-        case .missing: "Claude Code was not found, so no skills are listed."
-        case .signedOut: "Claude Code is signed out, so no skills are listed."
+        case .missing: "\(agent.kind.name) was not found, so no skills are listed."
+        case .signedOut: "\(agent.kind.name) is signed out, so no skills are listed."
         default:
             if let chip = agent.chip, agent.oneSkillTaken {
                 "One skill a message: /\(chip.name) is chosen."

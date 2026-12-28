@@ -407,14 +407,27 @@ Settings at ElevenLabs.
 Below the form, what this song has generated, then what else the generated
 folder holds, newest first, read from the recipes by `library_generated` in
 the Rust core: a song by its title, anything else by its description, with
-its kind, length and when. A result plays on a click, as a sample does; + or
-a double-click adds it where the samples' + does; and it is dragged onto the
-timeline or a header as a sample is. The file played and dragged is the
+its kind, length and when. Click a result to audition it. Use + or
+double-click to insert a clip at the start position on the selected audio
+track or a new audio track. Drag the result to place it at a different
+position, or use its menu to load it into a Sampler. The file played and dragged is the
 generated folder's while it is there, which an import names as the song's
 copy was named, so adding it again copies nothing; else the song's copy. Its
 menu has **Generate Again**, which fills the form with the recipe's request
 and sends it, and is off for a song made from a plan, and **Show Recipe in
 Finder**. The search field narrows the list by description, title and ID.
+
+**Import Audio File…** inserts a local audio file from another model into
+the arrangement at the same destination. It works without a generation key.
+
+Ask in chat for audio in your own words, such as “Make me a rain sound for
+the intro.” The agent interprets the request in context, uses ChatGPT Sound
+when connected, saves the WAV, and inserts it into the project. If you say
+“generate audio” and the conversation supplies a description, the agent can
+use it. If the description is missing, it asks what to make. Placement
+defaults to the project’s start position on the selected audio track or on
+a new track. You can specify a different destination or ask to keep the
+result as a sample.
 
 ## Not built yet
 

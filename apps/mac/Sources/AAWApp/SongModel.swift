@@ -2037,6 +2037,12 @@ public final class SongModel {
         }
     }
 
+    /// Generated files land on the selected audio track or get a new track.
+    var selectedAudioTrack: TrackView? {
+        guard case .track(let key) = selectedRow else { return nil }
+        return arrangement.tracks.first { $0.key == key && !$0.midi }
+    }
+
     /// Makes a note clip of a MIDI file's notes at a beat: on the MIDI track
     /// `track`, or with no track on a new MIDI track after the others, named
     /// after the file. The file is read where it is, and the song grows to

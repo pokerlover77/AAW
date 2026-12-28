@@ -70,6 +70,11 @@ final class AgentPanelTests: XCTestCase {
             if text.startswith("<attachments>"):
                 text = text[text.find("</attachments>") + 14:].strip()
             out({"type": "system", "subtype": "init", "session_id": "s"})
+            if text.endswith(("Generate audio", "Rain on a metal roof", "Could you make a warm wind sound?")):
+                answer = "What should it sound like?" if text.endswith("Generate audio") else "I can use Sound for that."
+                out({"type": "assistant", "message": {"id": "audio", "role": "assistant", "content": [{"type": "text", "text": answer}]}})
+                out({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": "s"})
+                continue
             if text.endswith("signout"):
                 out({"type": "result", "subtype": "error", "is_error": True, "result": "Not logged in · Please run /login", "session_id": "s"})
                 continue
@@ -167,6 +172,9 @@ final class AgentPanelTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
         log = scratch.appendingPathComponent("fake.log")
         setenv(ClaudeCode.override, program.path, 1)
+        // The panel drives Codex by default in this fork; these drive the
+        // Claude Code backend over its own stand-in.
+        setenv(AgentKind.override, AgentKind.claudeCode.rawValue, 1)
         setenv("AAW_FAKE_LOG", log.path, 1)
         // Claude Code's record of sessions, read for a resumed thread, in
         // the scratch folder rather than the person's own.
@@ -175,6 +183,7 @@ final class AgentPanelTests: XCTestCase {
 
     override func tearDown() async throws {
         unsetenv(ClaudeCode.override)
+        unsetenv(AgentKind.override)
         unsetenv("AAW_FAKE_LOG")
         unsetenv("CLAUDE_CONFIG_DIR")
         try FileManager.default.removeItem(at: scratch)
@@ -217,6 +226,35 @@ final class AgentPanelTests: XCTestCase {
 
     private func messages() throws -> [String] {
         try logged().compactMap { ($0["message"] as? [String: Any])?["content"] as? String }
+    }
+
+    func testAudioGenerationRequestsReachChatWithPlacementContext() throws {
+        let song = try workspaceAndProject()
+        try """
+        session: {length_beats: 16}
+        tracks:
+        - {id: ambience}
+        """.write(to: song, atomically: true, encoding: .utf8)
+        let model = try SongModel(url: song)
+        defer { model.close() }
+
+        model.locate(2.5)
+        wait("the cue changes") { model.transport.cue == 2.5 }
+        model.select(row: .track(try XCTUnwrap(model.arrangement.tracks.first).key))
+
+        let requests = ["Generate audio", "Rain on a metal roof", "Could you make a warm wind sound?"]
+        for text in requests {
+            model.agent.send(text)
+            wait("the audio request reaches chat") { !model.agent.working }
+        }
+        let sent = try messages()
+        XCTAssertEqual(sent.map(AppContext.strip), requests)
+        for turn in sent {
+            XCTAssertTrue(turn.contains("audiogen:generate-audio"))
+            XCTAssertTrue(turn.contains("the selected audio track with ID ambience at beat 2.5"))
+            XCTAssertTrue(turn.contains("daw audio add . TRACK ID --at BEAT"))
+        }
+        XCTAssertEqual(model.arrangement.tracks.first?.audio.count, 0)
     }
 
     func testAConversationStreamsRunsDawAndAsksAboutTheRest() throws {
