@@ -309,6 +309,27 @@ final class AgentCodexTests: XCTestCase {
         }
     }
 
+    func testAudioGenerationRequestsReachNewAndResumedCodexTurns() throws {
+        let song = try workspaceAndProject()
+        let model = try SongModel(url: song)
+        defer { model.close() }
+        let agent = model.agent
+
+        agent.send("Generate audio")
+        wait("the first Codex turn") { !agent.working }
+        agent.send("A low wind rising over four seconds")
+        wait("the resumed Codex turn") { !agent.working }
+
+        let turns = try starts()
+        XCTAssertEqual(turns.count, 2)
+        XCTAssertTrue(turns.last?.contains("resume") == true)
+        let prompts = turns.compactMap(\.last)
+        XCTAssertEqual(prompts.map { $0.components(separatedBy: "</app-context>").last?.trimmingCharacters(in: .whitespacesAndNewlines) },
+                       ["Generate audio", "A low wind rising over four seconds"])
+        XCTAssertTrue(prompts.allSatisfy { $0.contains("audiogen:generate-audio") })
+        XCTAssertTrue(prompts.allSatisfy { $0.contains("a new audio track at beat 0.0") })
+    }
+
     func testATurnRunsACommandAndAnswersWithNoCards() throws {
         let song = try workspaceAndProject()
         let model = try SongModel(url: song)
