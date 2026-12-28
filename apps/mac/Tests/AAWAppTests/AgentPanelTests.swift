@@ -219,6 +219,50 @@ final class AgentPanelTests: XCTestCase {
         try logged().compactMap { ($0["message"] as? [String: Any])?["content"] as? String }
     }
 
+    func testChatGeneratesAudioAndInsertsItAtTheCue() throws {
+        let song = try workspaceAndProject()
+        let file = try AgentAttachmentsTests.files(in: scratch).wav
+        let daw = scratch.appendingPathComponent("fake-daw")
+        try #"""
+        #!/bin/sh
+        printf '%s\n' "$@" > "$0.args"
+        cat "$0.json"
+        """#.write(to: daw, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: daw.path)
+        let reply = try JSONSerialization.data(withJSONObject: ["generated_file": file.path, "sample_id": "metal-roof"])
+        try reply.write(to: daw.appendingPathExtension("json"))
+        let model = try SongModel(url: song)
+        let agent = AgentPanel(audioDaw: daw)
+        agent.song = model
+        defer { agent.close(); model.close() }
+
+        model.locate(2.5)
+        wait("the cue changes") { model.transport.cue == 2.5 }
+        agent.send("Generate audio")
+        XCTAssertTrue(agent.entries.last?.description.contains("What should the audio sound like?") == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: daw.appendingPathExtension("args").path))
+
+        agent.send("Generate audio: rain on a metal roof")
+        wait("an audio clip is inserted") { !agent.working && model.arrangement.tracks.last?.audio.count == 1 }
+        let track = try XCTUnwrap(model.arrangement.tracks.last)
+        XCTAssertFalse(track.midi)
+        XCTAssertEqual(track.audio.first?.at, 2.5)
+        XCTAssertTrue(agent.entries.last?.description.contains("Inserted metal-roof") == true)
+        let args = try String(contentsOf: daw.appendingPathExtension("args"), encoding: .utf8)
+        XCTAssertEqual(args.split(separator: "\n").map(String.init), ["generate", "sound", song.path, "rain on a metal roof"])
+
+        model.select(row: .track(track.key))
+        model.locate(1)
+        wait("the new cue changes") { model.transport.cue == 1 }
+        agent.send("Create a sound of rain on a metal roof")
+        model.locate(0)
+        wait("the selected track gets the new clip") {
+            !agent.working && model.arrangement.tracks.last?.audio.count == 2
+        }
+        XCTAssertEqual(model.arrangement.tracks.count, 1)
+        XCTAssertEqual(Set(model.arrangement.tracks.last?.audio.map(\.at) ?? []), [1, 2.5])
+    }
+
     func testAConversationStreamsRunsDawAndAsksAboutTheRest() throws {
         let song = try workspaceAndProject()
         let model = try SongModel(url: song)

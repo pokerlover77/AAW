@@ -315,9 +315,9 @@ struct GenerateRequest: Equatable {
     /// The arguments of the `daw` command that makes it in the song at
     /// `song`, as the person's own request: it does not count against the
     /// agent's budget.
-    func arguments(song: String) -> [String] {
+    func arguments(song: String, asUser: Bool = true) -> [String] {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        var arguments = ["--origin", "user", "generate"]
+        var arguments = asUser ? ["--origin", "user", "generate"] : ["generate"]
         switch kind {
         case .sound:
             arguments += ["sound", song, text]
@@ -398,7 +398,7 @@ final class Generator {
             error = problem
             return
         }
-        start(request, song: song)
+        start(request, song: song, asUser: true, using: daw)
     }
 
     /// Fills the form with a result's request and makes it again.
@@ -414,28 +414,42 @@ final class Generator {
         process?.cancel()
     }
 
-    private func start(_ request: GenerateRequest, song: URL) {
+    /// Chat and the browser share one request per project.
+    func generateForAgent(_ request: GenerateRequest, song: URL, using daw: URL?,
+                          done: @escaping @MainActor (DawProcess.Outcome) -> Void) -> DawProcess? {
+        guard running == nil else { return nil }
+        return start(request, song: song, asUser: false, using: daw, done: done)
+    }
+
+    @discardableResult
+    private func start(_ request: GenerateRequest, song: URL, asUser: Bool, using tool: URL?,
+                       done: (@MainActor (DawProcess.Outcome) -> Void)? = nil) -> DawProcess {
         running = request
         started = Date()
         error = nil
         made = nil
         notes = []
-        process = DawProcess.run(daw, request.arguments(song: song.path)) { [weak self] outcome in
+        let run = DawProcess.run(tool, request.arguments(song: song.path, asUser: asUser)) { [weak self] outcome in
             guard let self else { return }
             running = nil
             started = nil
             process = nil
-            switch outcome {
-            case .done(let data):
-                let reply = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-                made = Self.madeLine(reply)
-                notes = (reply["notes"] as? [String]) ?? []
-            case .failed(let reason): error = reason
-            case .cancelled: error = "Stopped. Nothing was added to the song."
+            if asUser {
+                switch outcome {
+                case .done(let data):
+                    let reply = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+                    made = Self.madeLine(reply)
+                    notes = (reply["notes"] as? [String]) ?? []
+                case .failed(let reason): error = reason
+                case .cancelled: error = "Stopped. Nothing was added to the song."
+                }
             }
             refresh(song: song)
             ElevenLabsAccount.shared.refresh()
+            done?(outcome)
         }
+        process = run
+        return run
     }
 
     /// The reply of `daw generate` in a line: the sample it added and how long.

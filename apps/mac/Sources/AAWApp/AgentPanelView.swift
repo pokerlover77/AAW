@@ -198,7 +198,8 @@ private struct Header: View {
                     Image(systemName: "stop.circle").font(.system(size: 14))
                 }
                 .buttonStyle(.borderless)
-                .help("Stop the agent's turn")
+                .disabled(agent.placingGeneratedAudio)
+                .help(agent.placingGeneratedAudio ? "Finishing clip insertion" : "Stop the agent's turn")
                 .accessibilityLabel("Stop")
             }
             Button {

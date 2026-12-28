@@ -407,14 +407,27 @@ Settings at ElevenLabs.
 Below the form, what this song has generated, then what else the generated
 folder holds, newest first, read from the recipes by `library_generated` in
 the Rust core: a song by its title, anything else by its description, with
-its kind, length and when. A result plays on a click, as a sample does; + or
-a double-click adds it where the samples' + does; and it is dragged onto the
-timeline or a header as a sample is. The file played and dragged is the
+its kind, length and when. Click a result to audition it. Use + or
+double-click to insert a clip at the start position on the selected audio
+track or a new audio track. Drag the result to place it at a different
+position, or use its menu to load it into a Sampler. The file played and dragged is the
 generated folder's while it is there, which an import names as the song's
 copy was named, so adding it again copies nothing; else the song's copy. Its
 menu has **Generate Again**, which fills the form with the recipe's request
 and sends it, and is off for a song made from a plan, and **Show Recipe in
 Finder**. The search field narrows the list by description, title and ID.
+
+**Import Audio File…** inserts a local audio file from another model into
+the arrangement at the same destination. It works without a generation key.
+
+In chat, “Generate audio: rain on a metal roof” asks the app to generate
+the sound and insert it. “Generate a 2-bar loop: crackling tape” requests a
+loop timed to the project. A request without a description asks what
+to make. Chat generation uses the agent's daily budget and captures the
+selected audio track and start position when the request starts. Requests
+that name another provider or a more specific destination go through the
+chat agent, which can import an audio file from a connected provider when
+that file is available locally.
 
 ## Not built yet
 

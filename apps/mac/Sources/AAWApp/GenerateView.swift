@@ -1,6 +1,7 @@
 import AAWCore
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The browser's Generate tab: a sound, a loop or a song made by ElevenLabs
 /// from a description, as `daw generate` makes one at the person's request,
@@ -18,6 +19,10 @@ struct GenerateView: View {
             VStack(alignment: .leading, spacing: 0) {
                 form
                 Divider()
+                Button("Import Audio File…") { chooseAudioFile() }
+                    .controlSize(.small)
+                    .help(insertionHint)
+                    .padding(10)
                 results
             }
         }
@@ -158,7 +163,7 @@ struct GenerateView: View {
                 .foregroundStyle(.secondary)
                 .padding(10)
         } else {
-            Text("\(model.sampleLanding) Drag onto the timeline for an audio clip, or onto a MIDI track's name for a Sampler.")
+            Text(insertionHint)
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -177,12 +182,32 @@ struct GenerateView: View {
             .padding(.bottom, 2)
     }
 
-    /// A result: its name and what it is, played on a click, + or a
-    /// double-click to add it where the samples' + does, dragged as a
-    /// sample, with Generate Again and Show Recipe in its menu.
+    private var insertionHint: String {
+        let destination = model.selectedAudioTrack.map(\.name) ?? "a new audio track"
+        return "Insert at the start position on \(destination)."
+    }
+
+    private func insertAudio(path: String, name: String) {
+        model.addClip(path: path, name: name, note: nil, to: model.selectedAudioTrack?.key, at: model.transport.cue)
+    }
+
+    private func chooseAudioFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = Browser.extensions.sorted().compactMap { UTType(filenameExtension: $0) }
+        panel.prompt = "Insert"
+        guard let window = NSApp.keyWindow else { return }
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            insertAudio(path: url.path, name: url.deletingPathExtension().lastPathComponent)
+        }
+    }
+
+    /// Click to audition, double-click or use + to insert a clip, or drag
+    /// to place it at a specific point in the arrangement.
     private func row(_ result: GeneratedInfo) -> some View {
         let sample = Generator.sample(result)
         let selected = browser.selected == sample.id
+        let name = Browser.padName(of: sample)
         return HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(sample.name)
@@ -196,13 +221,14 @@ struct GenerateView: View {
             }
             Spacer(minLength: 0)
             Button {
-                model.addSample(path: sample.path, name: Browser.padName(of: sample), note: nil)
+                insertAudio(path: sample.path, name: name)
             } label: {
                 Image(systemName: "plus").frame(width: 18, height: 18)
             }
             .buttonStyle(.borderless)
             .font(.system(size: 10))
-            .help(model.sampleLanding)
+            .help(insertionHint)
+            .accessibilityLabel("Insert \(sample.name) as Audio Clip")
         }
         .padding(.leading, 10)
         .padding(.trailing, 6)
@@ -211,13 +237,20 @@ struct GenerateView: View {
         .contentShape(Rectangle())
         .help(Generator.help(result))
         .contextMenu {
+            Button("Insert Audio Clip") { insertAudio(path: sample.path, name: name) }
+            if case .track(let key) = model.selectedRow,
+               let track = model.arrangement.tracks.first(where: { $0.key == key && $0.midi }) {
+                Button("Load Sample on \(track.name)") { model.addSampler(path: sample.path, name: name, note: nil, to: key) }
+            } else {
+                Button("New Track with Sampler") { model.addSampler(path: sample.path, name: name, note: nil, to: nil) }
+            }
             Button("Generate Again") { generator.again(result, song: model.url) }
                 .disabled(result.fromPlan || generator.running != nil || account.status?.kept != true)
             Button("Show Recipe in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: result.recipe)])
             }
         }
-        .onTapGesture(count: 2) { model.addSample(path: sample.path, name: Browser.padName(of: sample), note: nil) }
+        .onTapGesture(count: 2) { insertAudio(path: sample.path, name: name) }
         .onTapGesture { browser.audition(sample) }
         .onDrag {
             browser.dragged = sample
